@@ -1,6 +1,8 @@
-import { createInterface, type Interface } from 'node:readline/promises';
+import { createInterface } from 'node:readline/promises';
 import { resolve } from 'node:path';
-import pkg from '../package.json' with { type: 'json' };
+/** Stamped in by build.mjs from package.json. */
+declare const ZER0_VERSION: string;
+const version = typeof ZER0_VERSION === 'string' ? ZER0_VERSION : 'dev';
 import { listModels } from './api';
 import { projectInstructions, runTurn, systemPrompt, type AgentIO, type Approval, type Session } from './agent';
 import { findConnection, type Connection } from './config';
@@ -13,12 +15,13 @@ const cyan = paint('36');
 const red = paint('31');
 const bold = paint('1');
 
-const HELP = `${bold('zer0')} ${pkg.version}: a coding agent in your terminal, using any model connected in zer0bot.
+const HELP = `${bold('zer0')} ${version}: a coding agent in your terminal, using any model connected in zer0bot.
 
 Usage:
-  zer0                      start an interactive session in this folder
-  zer0 "fix the failing test"   do one task and exit
-  zer0 -m openai/gpt-5 …    pick a model (see --models)
+  zer0                          open the full-screen app in this folder
+  zer0 "fix the failing test"   do one task and print the result
+  git diff | zer0 "write a commit message"
+  zer0 -m openai/gpt-5 …        pick a model (see --models)
 
 Options:
   -m, --model <id>   model to use (provider/model)
@@ -29,8 +32,9 @@ Options:
   -v, --version      print the version
   -h, --help         show this help
 
-In a session: /model <id>, /models, /clear, /status, /help, /exit. End a line with \\ to keep typing.
-Ctrl+C stops the current step; press it again at the prompt to quit.
+In the app: tab switches Build / Plan, @ attaches a file, ! runs a shell command, ctrl+p opens
+commands, ctrl+x then m / l / n / u picks a model, opens sessions, starts a new one or undoes the
+last change. Esc interrupts; ctrl+c twice quits.
 
 Connection: zer0bot's Local API server (Settings → General → Local API server), or set
 ZER0_BASE_URL (+ ZER0_API_KEY, ZER0_MODEL) for any OpenAI-compatible server.`;
@@ -78,42 +82,45 @@ async function pickModel(conn: Connection, wanted?: string): Promise<string> {
   return chat[0]!;
 }
 
-function makeIO(rl: Interface | null): AgentIO & { lineStart: boolean } {
-  const io = {
-    lineStart: true,
-    text(t: string) {
-      process.stdout.write(t);
-      if (t) io.lineStart = t.endsWith('\n');
-    },
-    reasoning(t: string) {
-      process.stdout.write(dim(t));
-      if (t) io.lineStart = t.endsWith('\n');
-    },
-    toolStart(_name: string, description: string) {
-      if (!io.lineStart) process.stdout.write('\n');
-      process.stdout.write(`${cyan('●')} ${description}`);
-      io.lineStart = false;
-    },
-    toolEnd(_name: string, r: { isError?: boolean; summary?: string; content: string }) {
-      const note = r.isError ? red(` ✗ ${r.content.split('\n')[0]!.slice(0, 160)}`) : dim(r.summary ? `  ${r.summary}` : '');
-      process.stdout.write(`${note}\n`);
-      io.lineStart = true;
-    },
-    async approve(_name: string, description: string): Promise<Approval> {
-      if (!rl) return 'no'; // not interactive and no --yes: never change anything unasked
-      if (!io.lineStart) process.stdout.write('\n');
-      io.lineStart = true;
-      const answer = (await rl.question(`${cyan('?')} ${description}\n  ${bold('Allow?')} [y]es / [a]lways / [n]o › `)).trim().toLowerCase();
-      return answer.startsWith('a') ? 'always' : answer.startsWith('y') || answer === '' ? 'yes' : 'no';
+/** Plain output for one-shot and piped use (scripts, CI, `git diff | zer0 …`). */
+async function runOnce(conn: Connection, session: Session, cwd: string, task: string) {
+  const rl = process.stdin.isTTY ? createInterface({ input: process.stdin, output: process.stdout }) : null;
+  let lineStart = true;
+  const write = (t: string) => {
+    process.stdout.write(t);
+    if (t) lineStart = t.endsWith('\n');
+  };
+  const io: AgentIO = {
+    text: write,
+    reasoning: (t) => write(dim(t)),
+    toolStart: (_n, d) => write(`${lineStart ? '' : '\n'}${cyan('●')} ${d}`),
+    toolEnd: (_n, r) => write(`${r.isError ? red(` ✗ ${r.content.split('\n')[0]!.slice(0, 160)}`) : dim(r.summary ? `  ${r.summary}` : '')}\n`),
+    async approve(_n, d): Promise<Approval> {
+      if (!rl) return 'no'; // piped and no --yes: never change anything unasked
+      const a = (await rl.question(`${lineStart ? '' : '\n'}${cyan('?')} ${d}\n  ${bold('Allow?')} [y]es / [a]lways / [n]o › `)).trim().toLowerCase();
+      lineStart = true;
+      return a.startsWith('a') ? 'always' : a.startsWith('y') || a === '' ? 'yes' : 'no';
     },
   };
-  return io;
+  const ctrl = new AbortController();
+  process.on('SIGINT', () => (ctrl.signal.aborted ? process.exit(130) : ctrl.abort()));
+  try {
+    await runTurn(conn, session, createTools(cwd), task, io, ctrl.signal);
+  } catch (err) {
+    if (!ctrl.signal.aborted) {
+      console.error(red(`${lineStart ? '' : '\n'}Error: ${(err as Error).message}`));
+      process.exitCode = 1;
+    }
+  } finally {
+    if (!lineStart) process.stdout.write('\n');
+    rl?.close();
+  }
 }
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) return void console.log(HELP);
-  if (args.version) return void console.log(pkg.version);
+  if (args.version) return void console.log(version);
   const conn = findConnection();
   if (args.status) return void console.log(`Connects to ${conn.baseUrl} (${conn.source})${conn.model ? `, default model ${conn.model}` : ''}.`);
   if (args.models) {
@@ -134,87 +141,22 @@ async function main() {
     process.exitCode = 1;
     return;
   }
-  const tools = createTools(args.cwd);
-  const session: Session = { messages: [{ role: 'system', content: systemPrompt(args.cwd) }], model, trusted: new Set(), autoApprove: args.yes, usage: { input: 0, output: 0 } };
-  const interactive = process.stdin.isTTY && process.stdout.isTTY;
-  const rl = interactive ? createInterface({ input: process.stdin, output: process.stdout, terminal: true }) : null;
-  const io = makeIO(rl);
 
-  let current: AbortController | null = null;
-  const ask = async (input: string) => {
-    current = new AbortController();
-    try {
-      await runTurn(conn, session, tools, input, io, current.signal);
-    } catch (err) {
-      if (!current.signal.aborted) {
-        if (!io.lineStart) process.stdout.write('\n');
-        console.error(red(`Error: ${(err as Error).message}`));
-        process.exitCode = 1;
-      }
-    } finally {
-      if (current.signal.aborted) process.stdout.write(dim('\n(stopped)'));
-      if (!io.lineStart || current.signal.aborted) process.stdout.write('\n');
-      io.lineStart = true;
-      current = null;
-    }
-  };
-
-  // One-shot: `zer0 "task"` (or piped input) runs the task and exits.
-  const piped = !process.stdin.isTTY ? (await new Promise<string>((r) => { let s = ''; process.stdin.on('data', (d) => (s += d)); process.stdin.on('end', () => r(s)); })).trim() : '';
-  if (args.prompt || piped) {
-    process.on('SIGINT', () => (current ? current.abort() : process.exit(130)));
-    await ask([args.prompt, piped].filter(Boolean).join('\n\n'));
-    rl?.close();
-    return;
+  const piped = !process.stdin.isTTY
+    ? (await new Promise<string>((r) => {
+        let s = '';
+        process.stdin.on('data', (d) => (s += d));
+        process.stdin.on('end', () => r(s));
+      })).trim()
+    : '';
+  if (args.prompt || piped || !process.stdout.isTTY) {
+    if (!args.prompt && !piped) return void console.error('Nothing to do: pass a task, e.g. zer0 "add a README".');
+    const session: Session = { messages: [{ role: 'system', content: systemPrompt(args.cwd) }], model, trusted: new Set(), autoApprove: args.yes, usage: { input: 0, output: 0 } };
+    return runOnce(conn, session, args.cwd, [args.prompt, piped].filter(Boolean).join('\n\n'));
   }
-  if (!rl) return void console.error('Nothing to do: pass a task, e.g. zer0 "add a README".');
 
-  const project = projectInstructions(args.cwd);
-  console.log(`${bold(`zer${cyan('0')}`)} ${dim(pkg.version)}  ${dim(`model ${model} · ${args.cwd}${project ? ` · ${project.file}` : ''}`)}`);
-  console.log(dim(`Ask for anything in this project. /help for commands${args.yes ? ' · auto-approve is on' : ''}.\n`));
-
-  let lastInterrupt = 0;
-  rl.on('SIGINT', () => {
-    if (current) return current.abort();
-    if (Date.now() - lastInterrupt < 1500) process.exit(0);
-    lastInterrupt = Date.now();
-    process.stdout.write(dim('\n(press Ctrl+C again to quit)\n'));
-    rl.prompt();
-  });
-
-  for (;;) {
-    let line: string;
-    try {
-      line = await rl.question(`${cyan('›')} `);
-      while (line.endsWith('\\')) line = `${line.slice(0, -1)}\n${await rl.question('  ')}`;
-    } catch {
-      break; // input closed
-    }
-    const input = line.trim();
-    if (!input) continue;
-    if (input.startsWith('/')) {
-      const [cmd, ...rest] = input.slice(1).split(/\s+/);
-      if (cmd === 'exit' || cmd === 'quit') break;
-      else if (cmd === 'help') console.log(HELP);
-      else if (cmd === 'clear') {
-        session.messages = session.messages.slice(0, 1);
-        console.log(dim('Started a fresh conversation.'));
-      } else if (cmd === 'model') {
-        if (rest[0]) session.model = rest[0];
-        console.log(dim(`Model: ${session.model}`));
-      } else if (cmd === 'models') {
-        try {
-          console.log((await listModels(conn, AbortSignal.timeout(10_000))).join('\n'));
-        } catch (err) {
-          console.error(red((err as Error).message));
-        }
-      } else if (cmd === 'status') console.log(dim(`${conn.baseUrl} (${conn.source}) · model ${session.model} · ${session.usage.input} in / ${session.usage.output} out tokens · trusted: ${[...session.trusted].join(', ') || 'none'}`));
-      else console.log(dim(`Unknown command /${cmd}. Try /help.`));
-      continue;
-    }
-    await ask(input);
-  }
-  rl.close();
+  const { startTui } = await import('./tui');
+  await startTui({ conn, tools: createTools(args.cwd), cwd: args.cwd, version: version, model, autoApprove: args.yes, project: projectInstructions(args.cwd)?.file ?? null });
 }
 
 void main();

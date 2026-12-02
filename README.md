@@ -1,22 +1,42 @@
 # zer0
 
-A coding agent in your terminal. It reads, edits and runs code in your project with any model
-connected in zer0bot (cloud or local), through zer0bot's local API server.
+A coding agent in your terminal, in the style of opencode and Claude Code. It reads, edits and
+runs code in your project with any model connected in zer0bot (cloud or local), through zer0bot's
+local API server.
 
 ## Install
 
-zer0bot → Settings → General → Local API server → **Install the zer0 command**. That also needs the
-Local API server switched on. No separate Node.js install is required: the command runs with
-zer0bot's own executable.
+zer0bot → Settings → General → Local API server → **Install the zer0 command** (the Local API
+server must be on). No separate Node.js is needed: the command runs with zer0bot's own executable.
 
-## Use
+## The app
+
+Run `zer0` in a project folder. It opens full screen: the conversation, a sidebar (model, agent,
+context, changed files, always-allowed tools) on wide terminals, and the prompt at the bottom.
+
+| Key | |
+|---|---|
+| `enter` | send (while zer0 works: queue the message) |
+| `alt+enter`, `\` then `enter` | new line |
+| `tab` | switch **Build** (edits and runs) / **Plan** (read-only, proposes a plan first) |
+| `@path` | attach a file (suggestions as you type) |
+| `!command` | run a shell command; its output goes into the conversation |
+| `/` | commands: `/new`, `/sessions`, `/models`, `/agent`, `/undo`, `/auto`, `/clear`, `/help`, `/exit` |
+| `ctrl+p` | command palette |
+| `ctrl+x` then `m` / `l` / `n` / `u` / `a` / `h` | model · sessions · new session · undo last change · auto-approve · keys |
+| `pgup` / `pgdn` | scroll |
+| `esc` | interrupt zer0 · close a dialog · clear the prompt |
+| `ctrl+c` twice | quit |
+
+Sessions are saved and can be reopened (`ctrl+x l`). File edits show as diffs and can be undone
+one by one (`ctrl+x u`).
+
+## One-off and scripts
 
 ```sh
-cd my-project
-zer0                              # interactive session
-zer0 "fix the failing test"       # one task, then exit
+zer0 "fix the failing test"                   # one task, plain output
+git diff | zer0 "write a commit message"
 zer0 -m anthropic/claude-sonnet-5-5 "review src/"
-git diff | zer0 "write a commit message for this"
 ```
 
 | Option | |
@@ -26,16 +46,12 @@ git diff | zer0 "write a commit message for this"
 | `-C, --cwd <dir>` | work in another folder |
 | `--models`, `--status` | list models, show the connection |
 
-In a session: `/model <id>`, `/models`, `/clear`, `/status`, `/help`, `/exit`. End a line with `\`
-to keep typing. Ctrl+C stops the current step.
-
 ## Tools and approvals
 
 `read_file`, `list_files` and `search` run freely inside the project folder. `edit_file`,
-`write_file`, `run_command` and anything outside the folder ask first: **y**es, **a**lways (for
-this session) or **n**o. Without a terminal (piped) and without `--yes`, changes are declined.
-
-Project instructions are read from `ZER0.md`, `AGENTS.md` or `CLAUDE.md` in the folder.
+`write_file`, `run_command` and anything outside the folder ask first: yes, always (this session)
+or no. Piped without `--yes`, changes are declined. Project instructions are read from `ZER0.md`,
+`AGENTS.md` or `CLAUDE.md`.
 
 ## Other servers
 

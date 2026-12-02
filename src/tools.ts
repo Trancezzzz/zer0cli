@@ -11,6 +11,10 @@ export interface ToolResult {
   isError?: boolean;
   /** One line for the terminal, e.g. "src/app.ts (+3 -1)". */
   summary?: string;
+  /** Changed lines for the transcript: "+added", "-removed", " context". */
+  diff?: string[];
+  /** A file this call changed and its content before (null = it didn't exist), for undo. */
+  changed?: { path: string; before: string | null };
 }
 
 export interface Tool {
@@ -41,27 +45,38 @@ export function globToRegex(glob: string): RegExp {
   return new RegExp(`^${glob.includes('/') ? '' : '(?:.*/)?'}${re}$`);
 }
 
+/** Files under dir (absolute paths), skipping dependencies and build output. */
+async function walk(dir: string, out: string[], limit: number): Promise<void> {
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const e of entries) {
+    if (out.length >= limit) return;
+    if (SKIP.has(e.name)) continue;
+    const p = join(dir, e.name);
+    if (e.isDirectory()) await walk(p, out, limit);
+    else if (e.isFile()) out.push(p);
+  }
+}
+
+/** Project files as forward-slash relative paths (for @ mentions). */
+export async function projectFiles(root: string, limit = 5000): Promise<string[]> {
+  const out: string[] = [];
+  await walk(root, out, limit);
+  return out.map((f) => relative(root, f).split(sep).join('/')).sort();
+}
+
+/** Tools that never change anything (Plan mode). */
+export const READ_ONLY = new Set(['read_file', 'list_files', 'search']);
+
 export function createTools(root: string): Tool[] {
   const abs = (p: unknown) => resolve(root, String(p ?? '.'));
   const inside = (p: string) => p === root || p.startsWith(root.endsWith(sep) ? root : root + sep);
   const rel = (p: string) => relative(root, p).split(sep).join('/') || '.';
   const outsideIsChange = (key: string) => (a: Record<string, unknown>): Risk => (inside(abs(a[key])) ? 'none' : 'change');
-
-  async function walk(dir: string, out: string[], limit: number): Promise<void> {
-    let entries;
-    try {
-      entries = await readdir(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const e of entries) {
-      if (out.length >= limit) return;
-      if (SKIP.has(e.name)) continue;
-      const p = join(dir, e.name);
-      if (e.isDirectory()) await walk(p, out, limit);
-      else if (e.isFile()) out.push(p);
-    }
-  }
 
   const readFileTool: Tool = {
     spec: {
@@ -104,10 +119,17 @@ export function createTools(root: string): Tool[] {
     describe: (a) => `write ${String(a['path'])} (${String(a['content'] ?? '').split('\n').length} lines)`,
     async run(a) {
       const p = abs(a['path']);
-      const existed = await stat(p).then(() => true, () => false);
+      const before = await readFile(p, 'utf8').catch(() => null);
+      const content = String(a['content'] ?? '');
       await mkdir(dirname(p), { recursive: true });
-      await writeFile(p, String(a['content'] ?? ''));
-      return { content: `${existed ? 'Overwrote' : 'Created'} ${rel(p)}.`, summary: `${existed ? 'overwrote' : 'created'} ${rel(p)}` };
+      await writeFile(p, content);
+      const lines = content.split('\n');
+      return {
+        content: `${before !== null ? 'Overwrote' : 'Created'} ${rel(p)}.`,
+        summary: `${before !== null ? 'overwrote' : 'created'} ${rel(p)} (${lines.length} lines)`,
+        diff: lines.slice(0, 12).map((l) => `+${l}`).concat(lines.length > 12 ? [` … ${lines.length - 12} more lines`] : []),
+        changed: { path: p, before },
+      };
     },
   };
 
@@ -138,7 +160,12 @@ export function createTools(root: string): Tool[] {
       await writeFile(p, a['replace_all'] ? text.split(oldS).join(newS) : text.replace(oldS, () => newS));
       const added = newS.split('\n').length * (a['replace_all'] ? count : 1);
       const removed = oldS.split('\n').length * (a['replace_all'] ? count : 1);
-      return { content: `Edited ${rel(p)} (${count > 1 ? `${count} places` : '1 place'}).`, summary: `${rel(p)} (+${added} -${removed})` };
+      return {
+        content: `Edited ${rel(p)} (${count > 1 ? `${count} places` : '1 place'}).`,
+        summary: `${rel(p)} (+${added} -${removed})`,
+        diff: [...oldS.split('\n').map((l) => `-${l}`), ...newS.split('\n').map((l) => `+${l}`)],
+        changed: { path: p, before: text },
+      };
     },
   };
 
