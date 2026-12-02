@@ -70,8 +70,18 @@ export function parseArgs(argv: string[]): Args {
 
 const setupHint = (conn: Connection) =>
   conn.source === 'zer0bot'
-    ? 'Is zer0bot running with the Local API server on? (Settings → General → Local API server)'
-    : 'Open zer0bot → Settings → General → turn on "Local API server", or set ZER0_BASE_URL.';
+    ? 'Is zer0bot running? zer0 reaches your models through it: open zer0bot, then try again.'
+    : [
+        'zer0 uses the models connected in zer0bot. To connect it:',
+        '  1. Open zer0bot → Settings → General → Local API server',
+        '  2. Turn on "Run the local API server"',
+        '  3. Run zer0 again',
+        '(Or set ZER0_BASE_URL to any OpenAI-compatible server.)',
+      ].join('\n');
+
+/** Ollama is only a fallback; when it isn't there either, say what's missing, not its URL. */
+const unreachable = (conn: Connection, err: unknown) =>
+  conn.source === 'Ollama' ? "zer0 isn't connected to zer0bot yet." : `Couldn't reach ${conn.baseUrl}: ${(err as Error).message}`;
 
 async function pickModel(conn: Connection, wanted?: string): Promise<string> {
   if (wanted) return wanted;
@@ -137,7 +147,7 @@ async function main() {
   try {
     model = await pickModel(conn, args.model);
   } catch (err) {
-    console.error(red(`Couldn't reach ${conn.baseUrl}: ${(err as Error).message}`), `\n${setupHint(conn)}`);
+    console.error(red(unreachable(conn, err)), `\n${setupHint(conn)}`);
     process.exitCode = 1;
     return;
   }
