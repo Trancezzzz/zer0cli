@@ -66,7 +66,7 @@ async function fakeModel() {
   return [{ id: 'demo', name: 'Demo', baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, apiKey: 't', source: 'custom' as const }];
 }
 
-describe('full-screen TUI', () => {
+describe('TUI', () => {
   it('starts by connecting a provider when nothing is connected, and never shows a pasted key', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'zer0-tui-'));
     const t = terminal();
@@ -106,7 +106,7 @@ describe('full-screen TUI', () => {
     });
 
     const welcome = await t.until('Welcome to');
-    expect(welcome).toContain('BUILD');
+    expect(welcome).toContain('build');
     expect(welcome).toContain('Tips for getting started');
 
     await t.type('make hello.txt');
@@ -121,7 +121,7 @@ describe('full-screen TUI', () => {
     expect(done).toContain('make hello.txt'); // session title
 
     await t.type('\t');
-    await t.until('PLAN');
+    await t.until('plan mode on');
     await t.type('\x10'); // ctrl+p
     await t.until('Commands');
     await t.type('mod');
