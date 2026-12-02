@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, platform } from 'node:os';
 import { join } from 'node:path';
+import { llamaPackageDir, localModels } from './llama';
 
 /** Where requests for one provider go. */
 export interface Connection {
@@ -15,6 +16,8 @@ export interface Provider extends Connection {
   name: string;
   /** How it got connected: a saved key, an environment variable, zer0bot, or a local server. */
   source: 'saved' | 'env' | 'zer0bot' | 'local' | 'custom';
+  /** gguf: zer0bot's downloaded models, run by zer0 itself (no HTTP server). */
+  kind?: 'gguf';
 }
 
 interface Preset {
@@ -43,6 +46,10 @@ export const PRESETS: Preset[] = [
   { id: 'fireworks', name: 'Fireworks', baseUrl: 'https://api.fireworks.ai/inference/v1', env: ['FIREWORKS_API_KEY'], keyUrl: 'https://fireworks.ai/account/api-keys' },
   { id: 'ollama', name: 'Ollama (this computer)', baseUrl: 'http://127.0.0.1:11434/v1', env: [], local: true },
   { id: 'lmstudio', name: 'LM Studio (this computer)', baseUrl: 'http://127.0.0.1:1234/v1', env: [], local: true },
+  { id: 'llamacpp', name: 'llama.cpp server / LocalAI (this computer)', baseUrl: 'http://127.0.0.1:8080/v1', env: [], local: true },
+  { id: 'jan', name: 'Jan (this computer)', baseUrl: 'http://127.0.0.1:1337/v1', env: [], local: true },
+  { id: 'koboldcpp', name: 'KoboldCpp (this computer)', baseUrl: 'http://127.0.0.1:5001/v1', env: [], local: true },
+  { id: 'vllm', name: 'vLLM (this computer)', baseUrl: 'http://127.0.0.1:8000/v1', env: [], local: true },
 ];
 
 /** zer0's own settings folder (keys, sessions, last model). */
@@ -86,8 +93,13 @@ export function saveKey(id: string, key: string | null, dir = configDir()) {
   }
 }
 
-export const loadState = (dir = configDir()) => readJson<{ model?: string }>(join(dir, 'state.json'), {});
-export function saveState(state: { model?: string }, dir = configDir()) {
+/** Remembered choices: the last model, and a custom OpenAI-compatible server URL. */
+export interface State {
+  model?: string;
+  serverUrl?: string;
+}
+export const loadState = (dir = configDir()) => readJson<State>(join(dir, 'state.json'), {});
+export function saveState(state: State, dir = configDir()) {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'state.json'), JSON.stringify({ ...loadState(dir), ...state }, null, 2));
 }
@@ -106,7 +118,8 @@ export function presetConnection(p: Preset, key: string): Connection {
 export function loadProviders(env: NodeJS.ProcessEnv = process.env, dir = configDir(), zer0botDir = appDataDir()): Provider[] {
   const keys = loadKeys(dir);
   const out: Provider[] = [];
-  if (env['ZER0_BASE_URL']) out.push({ id: 'custom', name: 'Custom server', baseUrl: trim(env['ZER0_BASE_URL']), apiKey: env['ZER0_API_KEY'] ?? '', source: 'custom' });
+  const server = env['ZER0_BASE_URL'] ?? loadState(dir).serverUrl;
+  if (server) out.push({ id: 'custom', name: 'Custom server', baseUrl: trim(server), apiKey: env['ZER0_API_KEY'] ?? keys['custom'] ?? '', source: 'custom' });
   for (const p of PRESETS) {
     if (p.local) continue;
     const saved = keys[p.id];
@@ -116,6 +129,8 @@ export function loadProviders(env: NodeJS.ProcessEnv = process.env, dir = config
   }
   const bridge = readJson<{ baseUrl?: string; token?: string } | null>(join(zer0botDir, 'cli.json'), null);
   if (existsSync(join(zer0botDir, 'cli.json')) && bridge?.baseUrl && bridge.token) out.push({ id: 'zer0bot', name: 'zer0bot', baseUrl: trim(bridge.baseUrl), apiKey: bridge.token, source: 'zer0bot' });
+  // Models downloaded in zer0bot, run by zer0 itself (needs zer0bot installed for the engine).
+  if (localModels(zer0botDir).length && llamaPackageDir(env)) out.push({ id: 'local', name: 'On this computer', baseUrl: '', apiKey: '', source: 'local', kind: 'gguf' });
   for (const p of PRESETS) if (p.local) out.push({ id: p.id, name: p.name, baseUrl: p.baseUrl, apiKey: '', source: 'local' });
   return out;
 }

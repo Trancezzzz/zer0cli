@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { runTurn, type AgentIO, type Session } from './agent';
 import { sseEvents } from './api';
 import { loadKeys, loadProviders, route, saveKey } from './config';
+import { localModels, toHistory } from './llama';
 import { createTools, globToRegex } from './tools';
 
 const project = () => mkdtempSync(join(tmpdir(), 'zer0-cli-'));
@@ -54,15 +55,52 @@ describe('providers', () => {
   it('uses saved keys over environment keys, plus zer0bot, custom servers and local servers', () => {
     const dir = project();
     const zb = project();
-    expect(loadProviders({}, dir, zb).map((p) => p.id)).toEqual(['ollama', 'lmstudio']); // nothing connected: only local servers
+    expect(loadProviders({}, dir, zb).map((p) => p.id)).toEqual(['ollama', 'lmstudio', 'llamacpp', 'jan', 'koboldcpp', 'vllm']); // nothing connected: only local servers
     const env = { OPENAI_API_KEY: 'sk-env', ANTHROPIC_API_KEY: 'ak', ZER0_BASE_URL: 'http://x/v1/', ZER0_API_KEY: 'k' };
     saveKey('openai', 'sk-saved', dir);
     writeFileSync(join(zb, 'cli.json'), JSON.stringify({ baseUrl: 'http://127.0.0.1:4891/v1', token: 'zb-1' }));
     const ps = loadProviders(env, dir, zb);
-    expect(ps.map((p) => `${p.id}:${p.source}`)).toEqual(['custom:custom', 'anthropic:env', 'openai:saved', 'zer0bot:zer0bot', 'ollama:local', 'lmstudio:local']);
+    expect(ps.map((p) => `${p.id}:${p.source}`)).toEqual(['custom:custom', 'anthropic:env', 'openai:saved', 'zer0bot:zer0bot', 'ollama:local', 'lmstudio:local', 'llamacpp:local', 'jan:local', 'koboldcpp:local', 'vllm:local']);
     expect(ps.find((p) => p.id === 'openai')!.apiKey).toBe('sk-saved');
     expect(ps.find((p) => p.id === 'anthropic')!.headers).toEqual({ 'x-api-key': 'ak', 'anthropic-version': '2023-06-01' });
     expect(ps.find((p) => p.id === 'custom')!.baseUrl).toBe('http://x/v1');
+  });
+
+  it("offers zer0bot's downloaded models (chat only) when the local engine is available", async () => {
+    const zb = project();
+    const engine = project();
+    writeFileSync(join(engine, 'package.json'), '{}');
+    mkdirSync(join(zb, 'models'));
+    const gguf = join(zb, 'models', 'qwen.gguf');
+    writeFileSync(gguf, '');
+    writeFileSync(
+      join(zb, 'models', 'models.json'),
+      JSON.stringify([
+        { id: 'qwen3.5-4b', name: 'Qwen 3.5 4B', path: gguf, catalogId: 'qwen3.5-4b' },
+        { id: 'nomic-embed', name: 'Nomic Embed', path: gguf, catalogId: 'nomic-embed-text-v1.5' },
+        { id: 'gone', name: 'Deleted', path: join(zb, 'models', 'missing.gguf') },
+      ]),
+    );
+    expect(localModels(zb).map((m) => m.id)).toEqual(['qwen3.5-4b']);
+    expect(loadProviders({}, project(), zb).some((p) => p.kind === 'gguf')).toBe(false); // no engine: not offered
+    const ps = loadProviders({ ZER0_LLAMA_PATH: engine }, project(), zb);
+    expect(ps.find((p) => p.kind === 'gguf')).toMatchObject({ id: 'local', name: 'On this computer' });
+  });
+
+  it('turns the conversation into the local engine history, tool results inside the model turn', () => {
+    const h = toHistory([
+      { role: 'system', content: 'sys' },
+      { role: 'user', content: 'fix it' },
+      { role: 'assistant', content: 'Reading.', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'read_file', arguments: '{"path":"a.ts"}' } }] },
+      { role: 'tool', tool_call_id: 'c1', content: '1 x' },
+      { role: 'assistant', content: 'Done.' },
+    ]);
+    expect(h).toEqual([
+      { type: 'system', text: 'sys' },
+      { type: 'user', text: 'fix it' },
+      { type: 'model', response: ['Reading.', { type: 'functionCall', name: 'read_file', params: { path: 'a.ts' }, result: '1 x' }] },
+      { type: 'model', response: ['Done.'] },
+    ]);
   });
 
   it('routes provider/model ids (model names may contain slashes)', () => {

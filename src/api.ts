@@ -1,4 +1,5 @@
 import type { Connection, Provider } from './config';
+import { localModels } from './llama';
 
 export interface ToolCall {
   id: string;
@@ -55,7 +56,12 @@ export async function chat(
     body: JSON.stringify({ ...req, stream: true, stream_options: { include_usage: true }, ...(req.tools?.length && { tools: req.tools }) }),
     signal,
   });
-  if (!res.ok || !res.body) throw new Error(`${res.status} ${res.statusText}: ${(await res.text().catch(() => '')).slice(0, 400)}`);
+  if (!res.ok || !res.body) {
+    const body = await res.text().catch(() => '');
+    // Some local models can't use tools (Ollama says "does not support tools"): answer without them.
+    if (res.status === 400 && req.tools?.length && /tool/i.test(body)) return chat(conn, { ...req, tools: undefined }, on, signal);
+    throw new Error(`${res.status} ${res.statusText}: ${body.slice(0, 400)}`);
+  }
   const turn: Turn = { text: '', toolCalls: [], finish: null };
   for await (const data of sseEvents(res.body)) {
     const j = JSON.parse(data) as {
@@ -97,6 +103,7 @@ export async function listModels(conn: Connection, signal?: AbortSignal): Promis
 export async function listAllModels(providers: Provider[], timeoutMs = 8000): Promise<{ models: string[]; errors: { provider: Provider; message: string }[] }> {
   const results = await Promise.all(
     providers.map(async (p) => {
+      if (p.kind === 'gguf') return { models: localModels().map((m) => `${p.id}/${m.id}`) };
       try {
         const ids = await listModels(p, AbortSignal.timeout(timeoutMs));
         return { models: ids.filter((id) => !/embed|whisper|tts|dall-e|moderation|image|audio|transcribe/i.test(id)).map((id) => `${p.id}/${id}`) };

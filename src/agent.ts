@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { platform, release } from 'node:os';
 import { join } from 'node:path';
 import { chat, type Message } from './api';
+import { localChat } from './llama';
 import { route, type Provider } from './config';
 import type { Tool, ToolResult } from './tools';
 
@@ -20,6 +21,7 @@ export function systemPrompt(root: string, now = new Date()): string {
     'You are zer0, a coding agent working in the user\'s terminal. You read, write and run code in their project using your tools.',
     `Project folder: ${root}. OS: ${platform()} ${release()}. Shell: ${platform() === 'win32' ? 'cmd.exe' : 'sh'}. Today: ${now.toISOString().slice(0, 10)}.`,
     'How to work:',
+    '- Use tools only when the request is about this project\'s files or needs a command. Answer greetings and general questions directly, without tools. Never claim you changed something unless a tool result says so.',
     '- Look before you change: list or search files, then read the relevant ones. Never guess file contents.',
     '- Make the smallest correct change that fully solves the task. Match the code style already there.',
     '- Use edit_file for changes to existing files (exact old_string from a fresh read); write_file only for new files or full rewrites.',
@@ -36,6 +38,8 @@ export type Approval = 'yes' | 'always' | 'no';
 export interface AgentIO {
   text: (t: string) => void;
   reasoning?: (t: string) => void;
+  /** Progress worth showing, e.g. "Loading Qwen 3.5 4B". */
+  status?: (s: string) => void;
   /** A tool is about to run (after approval). */
   toolStart: (name: string, description: string) => void;
   toolEnd: (name: string, result: ToolResult) => void;
@@ -59,7 +63,11 @@ export async function runTurn(providers: Provider[], session: Session, tools: To
   session.messages.push({ role: 'user', content: input });
   const byName = new Map(tools.map((t) => [t.spec.function.name, t]));
   for (let step = 0; step < maxSteps; step++) {
-    const turn = await chat(target.provider, { model: target.model, messages: session.messages, tools: tools.map((t) => t.spec) }, { text: io.text, reasoning: io.reasoning }, signal);
+    const req = { messages: session.messages, tools: tools.map((t) => t.spec) };
+    const turn =
+      target.provider.kind === 'gguf'
+        ? await localChat(target.model, req, { text: io.text, reasoning: io.reasoning, status: io.status }, signal)
+        : await chat(target.provider, { model: target.model, ...req }, { text: io.text, reasoning: io.reasoning }, signal);
     if (turn.usage) {
       session.usage.input += turn.usage.prompt_tokens;
       session.usage.output += turn.usage.completion_tokens;

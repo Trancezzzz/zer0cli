@@ -1,12 +1,13 @@
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { relative, resolve, sep } from 'node:path';
-import { Box, render, Static, Text, useApp, useInput, useStdout } from 'ink';
+import { Box, render, Static, Text, useApp, useInput, usePaste, useStdout } from 'ink';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { listAllModels, listModels } from './api';
 import { runTurn, systemPrompt, type Approval, type Session } from './agent';
 import { loadProviders, PRESETS, presetConnection, route, saveKey, saveState, type Provider } from './config';
 import { diffLines, entryLines, markdownLines, pad, stepTitle, style, theme, welcomeLines } from './render';
+import { backspace, cleanPaste, del, deleteWordLeft, end, home, insert, killToEnd, killToStart, left, right, vertical, wordLeft, wordRight } from './editor';
 import { listSessions, newSession, saveSession, titleFrom, type Agent, type Entry, type SavedSession } from './sessions';
 import { projectFiles, READ_ONLY, type Tool } from './tools';
 
@@ -176,6 +177,7 @@ export function App(opts: TuiOptions) {
           liveRef.current += t;
           setLive(liveRef.current);
         },
+        status: (s) => setBusy({ since: Date.now(), label: `${s}…` }),
         toolStart: (name, description) => {
           flushLive();
           running = description;
@@ -280,14 +282,42 @@ export function App(opts: TuiOptions) {
   const openConnect = () =>
     openDialog({
       title: 'Connect a provider',
-      items: PRESETS.filter((p) => !p.local).map((p) => {
-        const current = providers.find((x) => x.id === p.id);
-        return {
-          label: p.name,
-          hint: current ? (current.source === 'env' ? `connected (${p.env[0]})` : 'connected') : p.env[0],
-          run: () => askKey(p.id),
-        };
-      }),
+      items: [
+        ...PRESETS.filter((p) => !p.local).map((p) => {
+          const current = providers.find((x) => x.id === p.id);
+          return {
+            label: p.name,
+            hint: current ? (current.source === 'env' ? `connected (${p.env[0]})` : 'connected') : p.env[0],
+            run: () => askKey(p.id),
+          };
+        }),
+        { label: 'Local or custom server (URL)…', hint: 'any OpenAI-compatible server', run: () => askServer() },
+      ],
+    });
+  /** Any OpenAI-compatible server (another port, another machine): checked by listing its models. */
+  const askServer = (problem?: string) =>
+    openDialog({
+      title: 'Connect a server',
+      items: [],
+      input: {
+        label: 'URL',
+        note: problem ?? 'For example http://127.0.0.1:8080/v1 (llama.cpp, LocalAI, vLLM, a server on your network…). Ollama and LM Studio on this computer are found automatically.',
+        submit: (url) => {
+          const u = url.trim().replace(/\/+$/, '');
+          if (!/^https?:\/\//.test(u)) return askServer('Start the URL with http:// or https://');
+          openDialog({ title: 'Checking the server…', items: [], loading: true });
+          listModels({ baseUrl: u, apiKey: '' }, AbortSignal.timeout(10_000)).then(
+            () => {
+              saveState({ serverUrl: u });
+              const next = loadProviders();
+              setProviders(next);
+              add({ kind: 'info', text: `Connected ${u}.` });
+              openModels(next.filter((p) => p.id === 'custom'));
+            },
+            (err: unknown) => askServer(`Couldn't reach ${u} (${(err as Error).message}). Check it's running, then try again.`),
+          );
+        },
+      },
     });
   const askKey = (id: string, problem?: string) => {
     const preset = PRESETS.find((p) => p.id === id)!;
@@ -349,7 +379,9 @@ export function App(opts: TuiOptions) {
       title: 'Keys',
       items: [
         ['enter', 'send (while busy: queue it)'],
-        ['alt+enter, \\ then enter', 'new line'],
+        ['shift/alt+enter, ctrl+j', 'new line (or end the line with \\ and press enter)'],
+        ['ctrl+←/→, home/end', 'move by word / to line start or end'],
+        ['ctrl+w, ctrl+u, ctrl+k', 'delete word / to line start / to line end'],
         ['tab', 'switch Build / Plan (or accept a suggestion)'],
         ['@file', 'attach a file · !command runs a shell command'],
         ['esc', 'interrupt zer0 · close · clear the prompt'],
@@ -453,7 +485,7 @@ export function App(opts: TuiOptions) {
         setDialog(null);
         return item?.run();
       }
-      if (key.backspace || key.delete) return setFilter((f) => f.slice(0, -1));
+      if (key.backspace) return setFilter((f) => f.slice(0, -1));
       if (input && !key.ctrl && !key.meta) {
         setFilter((f) => f + input);
         setDsel(0);
@@ -486,29 +518,57 @@ export function App(opts: TuiOptions) {
     }
     if (key.tab) return setAgent(saved.agent === 'build' ? 'plan' : 'build');
     if (input === '?' && !value) return openHelp();
+    const e = { value, cursor };
+    const apply = (n: { value: string; cursor: number }) => setInput(n.value, n.cursor);
     if (key.return) {
-      if (key.meta || value.endsWith('\\')) return setInput(`${value.endsWith('\\') ? value.slice(0, -1) : value}\n`);
+      // Shift+Enter (terminals that report it), Alt+Enter, or a trailing "\" add a line; Enter sends.
+      if (key.shift || key.meta) return apply(insert(e, '\n'));
+      if (value.endsWith('\\') && cursor === value.length) return setInput(`${value.slice(0, -1)}\n`);
       return submit(value);
     }
-    if (key.backspace || key.delete) {
-      if (cursor === 0) return;
-      return setInput(value.slice(0, cursor - 1) + value.slice(cursor), cursor - 1);
+    if (input === '\n') return apply(insert(e, '\n')); // Ctrl+J
+    if (key.backspace) return apply(key.ctrl || key.meta ? deleteWordLeft(e) : backspace(e));
+    if (key.delete) return apply(del(e));
+    if (key.leftArrow) return apply(key.ctrl || key.meta ? wordLeft(e) : left(e));
+    if (key.rightArrow) return apply(key.ctrl || key.meta ? wordRight(e) : right(e));
+    if (key.home) return apply(home(e));
+    if (key.end) return apply(end(e));
+    if (key.ctrl) {
+      if (input === 'a') return apply(home(e));
+      if (input === 'e') return apply(end(e));
+      if (input === 'w') return apply(deleteWordLeft(e));
+      if (input === 'u') return apply(killToStart(e));
+      if (input === 'k') return apply(killToEnd(e));
+      return;
     }
-    if (key.leftArrow) return setCursor((c) => Math.max(0, c - 1));
-    if (key.rightArrow) return setCursor((c) => Math.min(value.length, c + 1));
-    if (key.upArrow && !value.includes('\n') && history.length) {
-      const n = Math.min(history.length - 1, back + 1);
-      setBack(n);
-      return setInput(history[history.length - 1 - n]!);
+    if (key.meta && input === 'b') return apply(wordLeft(e));
+    if (key.meta && input === 'f') return apply(wordRight(e));
+    if (key.upArrow || key.downArrow) {
+      // Inside a multi-line message, move between its lines; at the top/bottom, browse history.
+      const moved = vertical(e, key.upArrow ? -1 : 1);
+      if (moved) return apply(moved);
+      if (key.upArrow && history.length) {
+        const n = Math.min(history.length - 1, back + 1);
+        setBack(n);
+        return setInput(history[history.length - 1 - n]!);
+      }
+      if (key.downArrow && back >= 0) {
+        const n = back - 1;
+        setBack(n);
+        return setInput(n < 0 ? '' : history[history.length - 1 - n]!);
+      }
+      return;
     }
-    if (key.downArrow && !value.includes('\n')) {
-      const n = back - 1;
-      setBack(Math.max(-1, n));
-      return setInput(n < 0 ? '' : history[history.length - 1 - n]!);
-    }
-    if (key.ctrl || key.meta || !input) return;
-    const text = input.replace(/\r\n?/g, '\n'); // a paste arrives in one piece
-    setInput(value.slice(0, cursor) + text + value.slice(cursor), cursor + text.length);
+    if (key.meta || !input) return;
+    apply(insert(e, cleanPaste(input)));
+  });
+
+  // Pasting (bracketed paste): the whole text arrives at once, so a multi-line paste never sends early.
+  usePaste((text) => {
+    if (approval) return;
+    if (dialog) return setFilter((f) => f + (dialog.input ? text.trim() : text.replace(/\s+/g, ' ')));
+    const clean = cleanPaste(text);
+    setInput(value.slice(0, cursor) + clean + value.slice(cursor), cursor + clean.length);
   });
 
   // --- layout ----------------------------------------------------------------------------------
@@ -548,7 +608,7 @@ export function App(opts: TuiOptions) {
           : busy
             ? style.gray('esc to interrupt')
             : style.gray('? for shortcuts');
-  const right = `${style.gray(saved.model || 'no model yet')}${tokens ? style.gray(` · ${tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : tokens} tokens`) : ''} ${style.gray('·')} ${badge}`;
+  const statusRight = `${style.gray(saved.model || 'no model yet')}${tokens ? style.gray(` · ${tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : tokens} tokens`) : ''} ${style.gray('·')} ${badge}`;
 
   return (
     <>
@@ -585,7 +645,7 @@ export function App(opts: TuiOptions) {
         </Box>
         <Box justifyContent="space-between" paddingX={2}>
           <Text wrap="truncate">{status}</Text>
-          <Text wrap="truncate">{right}</Text>
+          <Text wrap="truncate">{statusRight}</Text>
         </Box>
       </Box>
     </>
