@@ -53,7 +53,7 @@ async function fakeModel() {
   server = createServer((req, res) => {
     req.resume();
     req.on('end', () => {
-      if (req.url?.endsWith('/models')) return void res.end(JSON.stringify({ data: [{ id: 'demo/fast' }, { id: 'demo/smart' }] }));
+      if (req.url?.endsWith('/models')) return void res.end(JSON.stringify({ data: [{ id: 'fast' }, { id: 'smart' }] }));
       n++;
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       const send = (o: unknown) => res.write(`data: ${JSON.stringify(o)}\n\n`);
@@ -63,15 +63,41 @@ async function fakeModel() {
     });
   });
   await new Promise<void>((r) => server!.listen(0, '127.0.0.1', r));
-  return { baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, apiKey: 't', model: 'demo/fast', source: 'test' };
+  return [{ id: 'demo', name: 'Demo', baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, apiKey: 't', source: 'custom' as const }];
 }
 
 describe('full-screen TUI', () => {
+  it('starts by connecting a provider when nothing is connected, and never shows a pasted key', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'zer0-tui-'));
+    const t = terminal();
+    const app = render(<App providers={[]} tools={createTools(cwd)} cwd={cwd} version="9.9.9" model={null} autoApprove={false} project={null} />, {
+      stdout: t.stdout as unknown as NodeJS.WriteStream,
+      stdin: t.stdin as unknown as NodeJS.ReadStream,
+      debug: true,
+      exitOnCtrlC: false,
+      patchConsole: false,
+    });
+    const first = await t.until('Connect a provider');
+    expect(first).toContain('Anthropic');
+    expect(first).toContain('OPENROUTER_API_KEY');
+    expect(first).toMatch(/Model\s+none yet/);
+    await t.type('anthro');
+    await t.type('\r');
+    await t.until('Connect Anthropic');
+    await t.type('sk-ant-secret');
+    const typed = await t.until('•••••••••••••');
+    expect(typed).not.toContain('sk-ant-secret');
+    expect(typed).toContain('console.anthropic.com');
+    await t.type('\x1b');
+    await t.until('Ask zer0 anything');
+    app.unmount();
+  }, 20_000);
+
   it('runs a task end to end: prompt, approval dialog, file written with a diff, answer', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'zer0-tui-'));
-    const conn = await fakeModel();
+    const providers = await fakeModel();
     const t = terminal();
-    const app = render(<App conn={conn} tools={createTools(cwd)} cwd={cwd} version="9.9.9" model="demo/fast" autoApprove={false} project={null} />, {
+    const app = render(<App providers={providers} tools={createTools(cwd)} cwd={cwd} version="9.9.9" model="demo/fast" autoApprove={false} project={null} />, {
       stdout: t.stdout as unknown as NodeJS.WriteStream,
       stdin: t.stdin as unknown as NodeJS.ReadStream,
       debug: true,

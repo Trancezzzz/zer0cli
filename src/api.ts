@@ -1,4 +1,4 @@
-import type { Connection } from './config';
+import type { Connection, Provider } from './config';
 
 export interface ToolCall {
   id: string;
@@ -51,7 +51,7 @@ export async function chat(
 ): Promise<Turn> {
   const res = await fetch(`${conn.baseUrl}/chat/completions`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', ...(conn.apiKey && { authorization: `Bearer ${conn.apiKey}` }) },
+    headers: { 'content-type': 'application/json', ...authHeaders(conn) },
     body: JSON.stringify({ ...req, stream: true, stream_options: { include_usage: true }, ...(req.tools?.length && { tools: req.tools }) }),
     signal,
   });
@@ -84,8 +84,27 @@ export async function chat(
   return turn;
 }
 
+const authHeaders = (conn: Connection): Record<string, string> => ({ ...(conn.apiKey && { authorization: `Bearer ${conn.apiKey}` }), ...conn.headers });
+
 export async function listModels(conn: Connection, signal?: AbortSignal): Promise<string[]> {
-  const res = await fetch(`${conn.baseUrl}/models`, { headers: conn.apiKey ? { authorization: `Bearer ${conn.apiKey}` } : {}, signal });
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
-  return ((await res.json()) as { data?: { id: string }[] }).data?.map((m) => m.id) ?? [];
+  const res = await fetch(`${conn.baseUrl}/models`, { headers: authHeaders(conn), signal });
+  if (!res.ok) throw new Error(res.status === 401 || res.status === 403 ? 'the key was rejected' : `${res.status} ${res.statusText}`);
+  // Gemini lists "models/gemini-…"; the chat endpoint wants the bare name.
+  return ((await res.json()) as { data?: { id: string }[] }).data?.map((m) => m.id.replace(/^models\//, '')) ?? [];
+}
+
+/** Models from every provider as "provider/model". Providers that are off or failing are skipped and reported. */
+export async function listAllModels(providers: Provider[], timeoutMs = 8000): Promise<{ models: string[]; errors: { provider: Provider; message: string }[] }> {
+  const results = await Promise.all(
+    providers.map(async (p) => {
+      try {
+        const ids = await listModels(p, AbortSignal.timeout(timeoutMs));
+        return { models: ids.filter((id) => !/embed|whisper|tts|dall-e|moderation|image|audio|transcribe/i.test(id)).map((id) => `${p.id}/${id}`) };
+      } catch (err) {
+        // A local server that isn't running is normal, not an error worth showing.
+        return p.source === 'local' ? { models: [] } : { models: [], error: { provider: p, message: (err as Error).message } };
+      }
+    }),
+  );
+  return { models: results.flatMap((r) => r.models), errors: results.flatMap((r) => ('error' in r && r.error ? [r.error] : [])) };
 }

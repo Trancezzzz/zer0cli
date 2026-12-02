@@ -3,9 +3,9 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { relative, resolve, sep } from 'node:path';
 import { Box, render, Text, useApp, useInput, useStdout } from 'ink';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { listModels } from './api';
+import { listAllModels, listModels } from './api';
 import { runTurn, systemPrompt, type Approval, type Session } from './agent';
-import type { Connection } from './config';
+import { loadProviders, PRESETS, presetConnection, route, saveKey, saveState, type Provider } from './config';
 import { markdownLines, style, transcriptLines } from './render';
 import { listSessions, newSession, saveSession, titleFrom, type Agent, type Entry, type SavedSession } from './sessions';
 import { projectFiles, READ_ONLY, type Tool } from './tools';
@@ -19,14 +19,21 @@ interface DialogItem {
   hint?: string;
   run: () => void;
 }
-type Dialog = { title: string; items: DialogItem[]; loading?: boolean } | null;
+type Dialog = {
+  title: string;
+  items: DialogItem[];
+  loading?: boolean;
+  /** A text field instead of a list (e.g. pasting an API key). */
+  input?: { label: string; secret?: boolean; note?: string; submit: (value: string) => void };
+} | null;
 
 export interface TuiOptions {
-  conn: Connection;
+  providers: Provider[];
   tools: Tool[];
   cwd: string;
   version: string;
-  model: string;
+  /** null: nothing chosen yet, so the app opens the model (or connect) dialog first. */
+  model: string | null;
   autoApprove: boolean;
   project: string | null;
 }
@@ -52,12 +59,13 @@ function useSize() {
 }
 
 export function App(opts: TuiOptions) {
-  const { conn, tools, cwd, version } = opts;
+  const { tools, cwd, version } = opts;
+  const [providers, setProviders] = useState(opts.providers);
   const { exit } = useApp();
   const { cols, rows } = useSize();
 
   // --- session -------------------------------------------------------------------------------
-  const [saved, setSaved] = useState<SavedSession>(() => newSession(cwd, opts.model, systemPrompt(cwd)));
+  const [saved, setSaved] = useState<SavedSession>(() => newSession(cwd, opts.model ?? '', systemPrompt(cwd)));
   const [rev, bump] = useState(0);
   const refresh = () => bump((n) => n + 1);
   const trusted = useRef(new Set<string>());
@@ -99,6 +107,13 @@ export function App(opts: TuiOptions) {
   const [flash, setFlash] = useState<string | null>(null);
   const [files, setFiles] = useState<string[]>([]);
   useEffect(() => void projectFiles(cwd).then(setFiles), [cwd]);
+  // First run: nothing connected → connect a provider; connected but no model chosen → pick one.
+  useEffect(() => {
+    if (saved.model) return;
+    if (providers.some((p) => p.source !== 'local')) openModels();
+    else openConnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on start
+  }, []);
 
   const setInput = (v: string, c = v.length) => {
     setValue(v);
@@ -130,6 +145,11 @@ export function App(opts: TuiOptions) {
       queue.current.push(text);
       return say(`Queued: it runs when zer0 finishes (${queue.current.length} waiting)`);
     }
+    if (!route(providers, saved.model)) {
+      setInput(text);
+      say('Pick a model first');
+      return providers.some((p) => p.source !== 'local') ? openModels() : openConnect();
+    }
     if (!saved.entries.some((e) => e.kind === 'user')) saved.title = titleFrom(text);
     add({ kind: 'user', text });
     // @path mentions: the file's text goes to the model with the message.
@@ -152,7 +172,7 @@ export function App(opts: TuiOptions) {
     const session = agentSession();
     const allowed = saved.agent === 'plan' ? tools.filter((t) => READ_ONLY.has(t.spec.function.name)) : tools;
     try {
-      await runTurn(conn, session, allowed, message, {
+      await runTurn(providers, session, allowed, message, {
         text: (t) => {
           liveRef.current += t;
           setLive(liveRef.current);
@@ -234,32 +254,84 @@ export function App(opts: TuiOptions) {
     setFilter('');
     setDsel(0);
   };
-  const openModels = () => {
-    openDialog({ title: 'Switch model', items: [], loading: true });
-    listModels(conn, AbortSignal.timeout(10_000)).then(
-      (ids) =>
-        setDialog((d) =>
-          d?.title === 'Switch model'
-            ? {
-                title: 'Switch model',
-                items: ids.filter((id) => !/embed/i.test(id)).map((id) => ({
-                  label: id,
-                  hint: id === saved.model ? 'current' : undefined,
-                  run: () => {
-                    saved.model = id;
-                    refresh();
-                    say(`Model: ${id}`);
-                  },
-                })),
-              }
-            : d,
-        ),
-      (err: unknown) => {
-        setDialog(null);
-        add({ kind: 'error', text: `Couldn't list models: ${(err as Error).message}` });
-      },
-    );
+  const chooseModel = (id: string) => {
+    saved.model = id;
+    saveState({ model: id }); // remembered for next time
+    refresh();
+    say(`Model: ${id}`);
   };
+  const openModels = (from: Provider[] = providers) => {
+    openDialog({ title: 'Switch model', items: [], loading: true });
+    void listAllModels(from).then(({ models, errors }) => {
+      for (const e of errors) add({ kind: 'error', text: `${e.provider.name}: ${e.message}` });
+      setDialog((d) =>
+        d?.title === 'Switch model'
+          ? {
+              title: 'Switch model',
+              items: [
+                ...models.map((id) => ({ label: id, hint: id === saved.model ? 'current' : undefined, run: () => chooseModel(id) })),
+                { label: '+ Connect a provider…', hint: 'add an API key', run: openConnect },
+              ],
+            }
+          : d,
+      );
+    });
+  };
+  /** Pick a provider, paste its key; the key is checked against the provider before it is saved. */
+  const openConnect = () =>
+    openDialog({
+      title: 'Connect a provider',
+      items: PRESETS.filter((p) => !p.local).map((p) => {
+        const current = providers.find((x) => x.id === p.id);
+        return {
+          label: p.name,
+          hint: current ? (current.source === 'env' ? `connected (${p.env[0]})` : 'connected') : p.env[0],
+          run: () => askKey(p.id),
+        };
+      }),
+    });
+  const askKey = (id: string, problem?: string) => {
+    const preset = PRESETS.find((p) => p.id === id)!;
+    openDialog({
+      title: `Connect ${preset.name}`,
+      items: [],
+      input: {
+        label: 'API key',
+        secret: true,
+        note: problem ?? `Create one at ${preset.keyUrl}. It is saved on this computer, for zer0 only.`,
+        submit: (key) => {
+          const k = key.trim();
+          if (!k) return;
+          openDialog({ title: `Checking your ${preset.name} key…`, items: [], loading: true });
+          listModels(presetConnection(preset, k), AbortSignal.timeout(15_000)).then(
+            () => {
+              saveKey(id, k);
+              const next = loadProviders();
+              setProviders(next);
+              add({ kind: 'info', text: `Connected ${preset.name}.` });
+              openModels(next.filter((p) => p.id === id)); // straight to its models
+            },
+            (err: unknown) => askKey(id, `That key did not work (${(err as Error).message}). Paste it again.`),
+          );
+        },
+      },
+    });
+  };
+  const openDisconnect = () =>
+    openDialog({
+      title: 'Forget a saved key',
+      items: providers
+        .filter((p) => p.source === 'saved')
+        .map((p) => ({
+          label: p.name,
+          hint: 'remove its key from this computer',
+          run: () => {
+            saveKey(p.id, null);
+            setProviders(loadProviders());
+            add({ kind: 'info', text: `Removed the ${p.name} key.` });
+          },
+        })),
+    });
   const openSessions = () =>
     openDialog({
       title: 'Sessions in this folder',
@@ -284,7 +356,7 @@ export function App(opts: TuiOptions) {
         ['@file', 'attach a file · !command runs a shell command'],
         ['esc', 'interrupt zer0 · close · clear the prompt'],
         ['ctrl+p', 'command palette'],
-        ['ctrl+x then m / l / n / u / a', 'models · sessions · new · undo · auto-approve'],
+        ['ctrl+x then m / c / l / n / u / a', 'models · connect · sessions · new · undo · auto-approve'],
         ['pgup / pgdn', 'scroll the conversation'],
         ['ctrl+c twice', 'quit'],
       ].map(([k, d]) => ({ label: k!, hint: d, run: () => {} })),
@@ -298,7 +370,9 @@ export function App(opts: TuiOptions) {
   const COMMANDS: { name: string; hint: string; run: () => void }[] = [
     { name: '/new', hint: 'start a new session', run: startNew },
     { name: '/sessions', hint: 'open an earlier session', run: openSessions },
-    { name: '/models', hint: 'switch model', run: openModels },
+    { name: '/models', hint: 'switch model', run: () => openModels() },
+    { name: '/connect', hint: 'connect a provider (paste an API key)', run: openConnect },
+    { name: '/disconnect', hint: 'forget a saved API key', run: openDisconnect },
     { name: '/agent', hint: 'switch Build / Plan', run: () => setAgent(saved.agent === 'build' ? 'plan' : 'build') },
     { name: '/undo', hint: "undo zer0's last file change", run: undoLast },
     { name: '/auto', hint: 'toggle auto-approve', run: toggleAuto },
@@ -319,11 +393,7 @@ export function App(opts: TuiOptions) {
       const c = COMMANDS.find((x) => x.name === text);
       return c ? c.run() : say(`Unknown command ${text}`);
     }
-    if (text.startsWith('/model ')) {
-      saved.model = text.slice(7).trim();
-      refresh();
-      return say(`Model: ${saved.model}`);
-    }
+    if (text.startsWith('/model ')) return chooseModel(text.slice(7).trim());
     void ask(text);
   }
 
@@ -379,6 +449,8 @@ export function App(opts: TuiOptions) {
       if (key.upArrow) return setDsel((s) => Math.max(0, s - 1));
       if (key.downArrow) return setDsel((s) => Math.min(shown.length - 1, s + 1));
       if (key.return) {
+        if (dialog.input) return dialog.input.submit(filter);
+        if (dialog.loading) return;
         const item = shown[dsel];
         setDialog(null);
         return item?.run();
@@ -394,6 +466,7 @@ export function App(opts: TuiOptions) {
       setLeader(false);
       const k = input.toLowerCase();
       if (k === 'm') return openModels();
+      if (k === 'c') return openConnect();
       if (k === 'l') return openSessions();
       if (k === 'n') return startNew();
       if (k === 'u') return undoLast();
@@ -506,7 +579,7 @@ export function App(opts: TuiOptions) {
             <Text>{style.bold(saved.title)}</Text>
             <Text> </Text>
             <Text>{style.gray('Agent')}  {saved.agent === 'plan' ? 'Plan (read-only)' : 'Build'}</Text>
-            <Text wrap="truncate">{style.gray('Model')}  {saved.model}</Text>
+            <Text wrap="truncate">{style.gray('Model')}  {saved.model || style.yellow('none yet (ctrl+x m)')}</Text>
             <Text wrap="truncate">{style.gray('Folder')} {cwd}</Text>
             {opts.project && <Text>{style.gray('Rules')}  {opts.project}</Text>}
             <Text> </Text>
@@ -592,6 +665,24 @@ function DialogView({ dialog, filter, sel, height, width }: { dialog: NonNullabl
   const shown = dialog.items.filter((i) => `${i.label} ${i.hint ?? ''}`.toLowerCase().includes(filter.toLowerCase()));
   const room = Math.max(3, height - 5);
   const start = Math.max(0, Math.min(sel - Math.floor(room / 2), shown.length - room));
+  if (dialog.input)
+    return (
+      <Box borderStyle="round" borderColor="cyan" flexDirection="column" paddingX={1} width={Math.min(width, 90)}>
+        <Text>
+          {style.bold(dialog.title)}
+          {style.gray('   paste · enter to save · esc to cancel')}
+        </Text>
+        <Text> </Text>
+        <Text>
+          {style.gray(`${dialog.input.label} `)}
+          {style.accent('› ')}
+          {/* Secrets show only their length, never their characters. */}
+          {dialog.input.secret ? '•'.repeat(Math.min(filter.length, 48)) : filter}
+          {style.inverse(' ')}
+        </Text>
+        {dialog.input.note && <Text wrap="wrap">{style.gray(dialog.input.note)}</Text>}
+      </Box>
+    );
   return (
     <Box borderStyle="round" borderColor="cyan" flexDirection="column" paddingX={1} width={Math.min(width, 90)}>
       <Text>

@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { platform, release } from 'node:os';
 import { join } from 'node:path';
 import { chat, type Message } from './api';
-import type { Connection } from './config';
+import { route, type Provider } from './config';
 import type { Tool, ToolResult } from './tools';
 
 /** The project's own instructions, like Claude Code's CLAUDE.md or Codex's AGENTS.md. */
@@ -52,11 +52,13 @@ export interface Session {
 }
 
 /** One user request: model → tools → model … until it answers without tools (or hits the step limit). */
-export async function runTurn(conn: Connection, session: Session, tools: Tool[], input: string, io: AgentIO, signal: AbortSignal, maxSteps = 60): Promise<void> {
+export async function runTurn(providers: Provider[], session: Session, tools: Tool[], input: string, io: AgentIO, signal: AbortSignal, maxSteps = 60): Promise<void> {
+  const target = route(providers, session.model);
+  if (!target) throw new Error(`No connected provider for "${session.model}". Pick a model (/models) or connect a provider (/connect).`);
   session.messages.push({ role: 'user', content: input });
   const byName = new Map(tools.map((t) => [t.spec.function.name, t]));
   for (let step = 0; step < maxSteps; step++) {
-    const turn = await chat(conn, { model: session.model, messages: session.messages, tools: tools.map((t) => t.spec) }, { text: io.text, reasoning: io.reasoning }, signal);
+    const turn = await chat(target.provider, { model: target.model, messages: session.messages, tools: tools.map((t) => t.spec) }, { text: io.text, reasoning: io.reasoning }, signal);
     if (turn.usage) {
       session.usage.input += turn.usage.prompt_tokens;
       session.usage.output += turn.usage.completion_tokens;

@@ -1,12 +1,13 @@
 import { createInterface } from 'node:readline/promises';
 import { resolve } from 'node:path';
+import { listAllModels } from './api';
+import { projectInstructions, runTurn, systemPrompt, type AgentIO, type Approval, type Session } from './agent';
+import { configDir, loadProviders, loadState, PRESETS, route, type Provider } from './config';
+import { createTools } from './tools';
+
 /** Stamped in by build.mjs from package.json. */
 declare const ZER0_VERSION: string;
 const version = typeof ZER0_VERSION === 'string' ? ZER0_VERSION : 'dev';
-import { listModels } from './api';
-import { projectInstructions, runTurn, systemPrompt, type AgentIO, type Approval, type Session } from './agent';
-import { findConnection, type Connection } from './config';
-import { createTools } from './tools';
 
 const color = process.stdout.isTTY && !process.env['NO_COLOR'];
 const paint = (code: string) => (s: string) => (color ? `\x1b[${code}m${s}\x1b[0m` : s);
@@ -15,29 +16,31 @@ const cyan = paint('36');
 const red = paint('31');
 const bold = paint('1');
 
-const HELP = `${bold('zer0')} ${version}: a coding agent in your terminal, using any model connected in zer0bot.
+const HELP = `${bold('zer0')} ${version}: an AI coding agent in your terminal.
 
 Usage:
   zer0                          open the full-screen app in this folder
   zer0 "fix the failing test"   do one task and print the result
   git diff | zer0 "write a commit message"
-  zer0 -m openai/gpt-5 …        pick a model (see --models)
+  zer0 -m anthropic/claude-sonnet-5-5 …   pick a model (see --models)
 
 Options:
   -m, --model <id>   model to use (provider/model)
   -y, --yes          don't ask before editing files or running commands
   -C, --cwd <dir>    work in another folder
-      --models       list available models
-      --status       show where zer0 connects
+      --models       list models from every connected provider
+      --status       show connected providers
   -v, --version      print the version
   -h, --help         show this help
 
-In the app: tab switches Build / Plan, @ attaches a file, ! runs a shell command, ctrl+p opens
-commands, ctrl+x then m / l / n / u picks a model, opens sessions, starts a new one or undoes the
-last change. Esc interrupts; ctrl+c twice quits.
+Providers: connect one in the app (/connect), or set a key in the environment:
+${PRESETS.filter((p) => p.env.length).map((p) => `  ${p.env[0]!.padEnd(20)} ${p.name}`).join('\n')}
+Ollama and LM Studio on this computer are used automatically when running. zer0bot's
+Local API server works too, and ZER0_BASE_URL (+ ZER0_API_KEY) points at any OpenAI-compatible server.
 
-Connection: zer0bot's Local API server (Settings → General → Local API server), or set
-ZER0_BASE_URL (+ ZER0_API_KEY, ZER0_MODEL) for any OpenAI-compatible server.`;
+In the app: tab switches Build / Plan, @ attaches a file, ! runs a shell command, ctrl+p opens
+commands, ctrl+x then m / c / l / n / u picks a model, connects a provider, opens sessions, starts a
+new one or undoes the last change. Esc interrupts; ctrl+c twice quits.`;
 
 interface Args {
   model?: string;
@@ -68,32 +71,23 @@ export function parseArgs(argv: string[]): Args {
   return a;
 }
 
-const setupHint = (conn: Connection) =>
-  conn.source === 'zer0bot'
-    ? 'Is zer0bot running? zer0 reaches your models through it: open zer0bot, then try again.'
-    : [
-        'zer0 uses the models connected in zer0bot. To connect it:',
-        '  1. Open zer0bot → Settings → General → Local API server',
-        '  2. Turn on "Run the local API server"',
-        '  3. Run zer0 again',
-        '(Or set ZER0_BASE_URL to any OpenAI-compatible server.)',
-      ].join('\n');
+const CONNECT_HELP = [
+  "zer0 isn't connected to any AI provider yet. Either:",
+  '  • run zer0 and connect one with /connect (paste an API key), or',
+  '  • set a key such as ANTHROPIC_API_KEY or OPENAI_API_KEY, or',
+  '  • start Ollama or LM Studio on this computer.',
+].join('\n');
 
-/** Ollama is only a fallback; when it isn't there either, say what's missing, not its URL. */
-const unreachable = (conn: Connection, err: unknown) =>
-  conn.source === 'Ollama' ? "zer0 isn't connected to zer0bot yet." : `Couldn't reach ${conn.baseUrl}: ${(err as Error).message}`;
-
-async function pickModel(conn: Connection, wanted?: string): Promise<string> {
-  if (wanted) return wanted;
-  if (conn.model) return conn.model;
-  const ids = await listModels(conn, AbortSignal.timeout(10_000));
-  const chat = ids.filter((id) => !/embed/i.test(id));
-  if (!chat.length) throw new Error('No models are available. Connect a provider or download a local model in zer0bot.');
-  return chat[0]!;
+/** The model to use: -m, then ZER0_MODEL, then the last one used, then the first one available. */
+async function pickModel(providers: Provider[], wanted?: string): Promise<string | null> {
+  const chosen = wanted ?? process.env['ZER0_MODEL'] ?? loadState().model;
+  if (chosen && route(providers, chosen)) return chosen;
+  const { models } = await listAllModels(providers);
+  return models[0] ?? null;
 }
 
 /** Plain output for one-shot and piped use (scripts, CI, `git diff | zer0 …`). */
-async function runOnce(conn: Connection, session: Session, cwd: string, task: string) {
+async function runOnce(providers: Provider[], session: Session, cwd: string, task: string) {
   const rl = process.stdin.isTTY ? createInterface({ input: process.stdin, output: process.stdout }) : null;
   let lineStart = true;
   const write = (t: string) => {
@@ -115,7 +109,7 @@ async function runOnce(conn: Connection, session: Session, cwd: string, task: st
   const ctrl = new AbortController();
   process.on('SIGINT', () => (ctrl.signal.aborted ? process.exit(130) : ctrl.abort()));
   try {
-    await runTurn(conn, session, createTools(cwd), task, io, ctrl.signal);
+    await runTurn(providers, session, createTools(cwd), task, io, ctrl.signal);
   } catch (err) {
     if (!ctrl.signal.aborted) {
       console.error(red(`${lineStart ? '' : '\n'}Error: ${(err as Error).message}`));
@@ -131,27 +125,21 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) return void console.log(HELP);
   if (args.version) return void console.log(version);
-  const conn = findConnection();
-  if (args.status) return void console.log(`Connects to ${conn.baseUrl} (${conn.source})${conn.model ? `, default model ${conn.model}` : ''}.`);
+  const providers = loadProviders();
+  if (args.status) {
+    const remote = providers.filter((p) => p.source !== 'local');
+    console.log(remote.length ? remote.map((p) => `${p.id.padEnd(12)} ${p.name} (${p.source === 'env' ? 'environment key' : p.source === 'saved' ? 'saved key' : p.source})`).join('\n') : CONNECT_HELP);
+    return void console.log(dim(`Local servers checked when running: Ollama, LM Studio. Settings: ${configDir()}`));
+  }
   if (args.models) {
-    try {
-      for (const id of await listModels(conn, AbortSignal.timeout(10_000))) console.log(id);
-    } catch (err) {
-      console.error(red(`Couldn't list models from ${conn.baseUrl}: ${(err as Error).message}`), `\n${setupHint(conn)}`);
-      process.exitCode = 1;
-    }
+    const { models, errors } = await listAllModels(providers);
+    for (const m of models) console.log(m);
+    for (const e of errors) console.error(red(`${e.provider.name}: ${e.message}`));
+    if (!models.length && !errors.length) console.error(CONNECT_HELP);
     return;
   }
 
-  let model: string;
-  try {
-    model = await pickModel(conn, args.model);
-  } catch (err) {
-    console.error(red(unreachable(conn, err)), `\n${setupHint(conn)}`);
-    process.exitCode = 1;
-    return;
-  }
-
+  const model = await pickModel(providers, args.model);
   const piped = !process.stdin.isTTY
     ? (await new Promise<string>((r) => {
         let s = '';
@@ -161,12 +149,18 @@ async function main() {
     : '';
   if (args.prompt || piped || !process.stdout.isTTY) {
     if (!args.prompt && !piped) return void console.error('Nothing to do: pass a task, e.g. zer0 "add a README".');
+    if (!model) {
+      console.error(red(CONNECT_HELP));
+      process.exitCode = 1;
+      return;
+    }
     const session: Session = { messages: [{ role: 'system', content: systemPrompt(args.cwd) }], model, trusted: new Set(), autoApprove: args.yes, usage: { input: 0, output: 0 } };
-    return runOnce(conn, session, args.cwd, [args.prompt, piped].filter(Boolean).join('\n\n'));
+    return runOnce(providers, session, args.cwd, [args.prompt, piped].filter(Boolean).join('\n\n'));
   }
 
+  // The app works with no model yet: it opens the connect / model dialog first.
   const { startTui } = await import('./tui');
-  await startTui({ conn, tools: createTools(args.cwd), cwd: args.cwd, version: version, model, autoApprove: args.yes, project: projectInstructions(args.cwd)?.file ?? null });
+  await startTui({ providers, tools: createTools(args.cwd), cwd: args.cwd, version, model, autoApprove: args.yes, project: projectInstructions(args.cwd)?.file ?? null });
 }
 
 void main();
