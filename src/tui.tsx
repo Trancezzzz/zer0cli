@@ -6,11 +6,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { listAllModels, listModels } from './api';
 import { runTurn, systemPrompt, type Approval, type Session } from './agent';
 import { loadProviders, PRESETS, presetConnection, route, saveKey, saveState, type Provider } from './config';
-import { markdownLines, style, transcriptLines } from './render';
+import { diffLines, markdownLines, pad, stepTitle, style, theme, transcriptLines, welcomeLines } from './render';
 import { listSessions, newSession, saveSession, titleFrom, type Agent, type Entry, type SavedSession } from './sessions';
 import { projectFiles, READ_ONLY, type Tool } from './tools';
 
-const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+const SPINNER = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢'];
 const PLAN_NOTE =
   '\n\n(Plan mode: investigate with the read-only tools, then reply with a short, concrete step-by-step plan: files to change and how, and how to verify. Do not change anything yet.)';
 
@@ -81,7 +81,7 @@ export function App(opts: TuiOptions) {
   const liveRef = useRef('');
   const [busy, setBusy] = useState<{ since: number; label: string } | null>(null);
   const abort = useRef<AbortController | null>(null);
-  const [approval, setApproval] = useState<{ tool: string; description: string; resolve: (a: Approval) => void; sel: number } | null>(null);
+  const [approval, setApproval] = useState<{ tool: string; description: string; args: Record<string, unknown>; resolve: (a: Approval) => void; sel: number } | null>(null);
   const queue = useRef<string[]>([]);
   const notes = useRef<string[]>([]); // context for the next message (shell output, undo)
   const undo = useRef<{ path: string; before: string | null }[]>([]);
@@ -168,7 +168,8 @@ export function App(opts: TuiOptions) {
     abort.current = ctrl;
     setScroll(0);
     setBusy({ since: Date.now(), label: 'Thinking' });
-    let running = '';
+    let running = ''; // the step now running, for its transcript line
+    let runningName = '';
     const session = agentSession();
     const allowed = saved.agent === 'plan' ? tools.filter((t) => READ_ONLY.has(t.spec.function.name)) : tools;
     try {
@@ -177,21 +178,22 @@ export function App(opts: TuiOptions) {
           liveRef.current += t;
           setLive(liveRef.current);
         },
-        toolStart: (_n, description) => {
+        toolStart: (name, description) => {
           flushLive();
           running = description;
+          runningName = name;
           setBusy({ since: Date.now(), label: description });
         },
         toolEnd: (_n, r) => {
           if (r.changed) undo.current.push(r.changed);
-          saved.entries.push({ kind: 'tool', description: running, ok: !r.isError, summary: r.isError ? r.content.split('\n')[0]!.slice(0, 160) : (r.summary ?? ''), diff: r.diff });
+          saved.entries.push({ kind: 'tool', name: runningName, description: running, ok: !r.isError, summary: r.isError ? r.content.split('\n')[0]!.slice(0, 160) : (r.summary ?? ''), diff: r.diff });
           setBusy({ since: Date.now(), label: 'Thinking' });
           refresh();
         },
-        approve: (tool, description) =>
+        approve: (tool, description, args) =>
           new Promise<Approval>((done) => {
             flushLive();
-            setApproval({ tool, description, resolve: done, sel: 0 });
+            setApproval({ tool, description, args, resolve: done, sel: 0 });
           }),
       }, ctrl.signal);
     } catch (err) {
@@ -440,6 +442,7 @@ export function App(opts: TuiOptions) {
       if (key.downArrow || key.tab) return setApproval({ ...approval, sel: (approval.sel + 1) % 3 });
       if (key.return) return pick(options[approval.sel]!);
       if (key.escape) return pick('no');
+      if (/^[123]$/.test(input)) return pick(options[Number(input) - 1]!);
       if (/^[yan]$/i.test(input)) return pick(input.toLowerCase() === 'y' ? 'yes' : input.toLowerCase() === 'a' ? 'always' : 'no');
       return;
     }
@@ -489,6 +492,7 @@ export function App(opts: TuiOptions) {
       if (key.tab || (key.return && mention !== null)) return suggestions[suggest]?.apply();
     }
     if (key.tab) return setAgent(saved.agent === 'build' ? 'plan' : 'build');
+    if (input === '?' && !value) return openHelp();
     if (key.return) {
       if (key.meta || value.endsWith('\\')) return setInput(`${value.endsWith('\\') ? value.slice(0, -1) : value}\n`);
       return submit(value);
@@ -515,192 +519,217 @@ export function App(opts: TuiOptions) {
   });
 
   // --- layout ----------------------------------------------------------------------------------
-  const sidebar = cols >= 110 ? 34 : 0;
-  const mainW = cols - sidebar - (sidebar ? 1 : 0);
+  const contentW = Math.max(40, Math.min(cols - 4, 110)); // one centred, readable column
   const inputLines = Math.min(6, value.split('\n').length);
   const suggestRows = !dialog && !approval ? Math.min(8, suggestions.length) : 0;
-  const bodyH = Math.max(5, rows - 1 /* header */ - (inputLines + 2) /* prompt box */ - 1 /* footer */ - suggestRows - 1);
+  const bodyH = Math.max(5, rows - 1 /* header */ - (inputLines + 2) /* prompt */ - 1 /* status */ - (suggestRows ? suggestRows + 2 : 0) - 2);
 
   // Wrapping the transcript is the costly part: redo it only when it changes (`rev`), not on every spinner frame.
   const transcript = useMemo(
-    () => (saved.entries.length ? transcriptLines(saved.entries, mainW - 2) : welcome(version, saved.model, cwd, opts.project, mainW - 2)),
+    () => (saved.entries.length ? transcriptLines(saved.entries, contentW) : welcomeLines(version, saved.model, cwd, opts.project, contentW)),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `saved` is mutated in place; `rev` is what changes
-    [rev, saved, mainW, version, cwd, opts.project],
+    [rev, saved, contentW, version, cwd, opts.project],
   );
   const lines = [...transcript];
-  if (live) lines.push('', ...markdownLines(live, mainW - 2));
-  if (busy && !approval) lines.push('', `${style.accent(SPINNER[tick % SPINNER.length]!)} ${busy.label}${style.gray(`  ${Math.floor((Date.now() - busy.since) / 1000)}s · esc to interrupt`)}`);
+  if (live) lines.push('', ...markdownLines(live, contentW - 2).map((l, i) => (i === 0 ? `${style.text('●')} ${l}` : `  ${l}`)));
+  if (busy && !approval) {
+    const label = busy.label === 'Thinking' ? 'Thinking…' : busy.label;
+    lines.push('', `${style.accent(SPINNER[tick % SPINNER.length]!)} ${style.accent(label)}${style.gray(`  (${Math.floor((Date.now() - busy.since) / 1000)}s · esc to interrupt)`)}`);
+  }
   const maxScroll = Math.max(0, lines.length - bodyH);
   const off = Math.min(scroll, maxScroll);
   const visible = lines.slice(Math.max(0, lines.length - bodyH - off), lines.length - off);
 
-  const changedFiles = [...new Set(undo.current.map((u) => relative(cwd, u.path).split(sep).join('/')))];
-  const agentBadge = saved.agent === 'plan' ? style.inverse(style.yellow(' PLAN ')) : style.inverse(style.accent(' BUILD '));
+  const tokens = saved.usage.input + saved.usage.output;
+  const badge = saved.agent === 'plan' ? style.yellow(style.bold('PLAN')) : style.accent(style.bold('BUILD'));
+  const status = flash
+    ? style.yellow(flash)
+    : leader
+      ? style.yellow('ctrl+x … m model · c connect · l sessions · n new · u undo · a auto-accept · h help')
+      : saved.agent === 'plan'
+        ? style.yellow('⏸ plan mode on · zer0 only reads and proposes (tab to switch)')
+        : autoApprove
+          ? style.green('⏵⏵ auto-accept on (ctrl+x a to turn off)')
+          : busy
+            ? style.gray('esc to interrupt · type to queue a message')
+            : style.gray('? for shortcuts');
 
   return (
-    <Box flexDirection="column" width={cols} height={rows - 1}>
-      <Box justifyContent="space-between">
-        <Text>
-          {' '}
+    <Box flexDirection="column" width={cols} height={rows - 1} alignItems="center">
+      <Box width={contentW} justifyContent="space-between">
+        <Text wrap="truncate">
           {style.bold('zer')}
-          {style.bold(style.accent('0'))} {style.gray('·')} {saved.title}
+          {style.bold(style.accent('0'))}
+          {'  '}
+          {style.gray(saved.entries.length ? saved.title : 'new session')}
         </Text>
         <Text>
-          {off ? style.gray(`↑ ${off} lines  `) : ''}
-          {agentBadge}{' '}
+          {off ? style.gray(`↑ ${off} lines above · pgdn  `) : ''}
+          {tokens ? style.gray(`${tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : tokens} tokens  `) : ''}
+          {badge}
         </Text>
       </Box>
-      <Box flexGrow={1}>
-        <Box flexDirection="column" width={mainW} paddingX={1}>
-          {dialog ? (
-            <DialogView dialog={dialog} filter={filter} sel={dsel} height={bodyH} width={mainW - 2} />
-          ) : approval ? (
-            <>
-              {visible.slice(Math.max(0, visible.length - (bodyH - 6))).map((l, i) => (
-                <Text key={i} wrap="truncate">{l || ' '}</Text>
-              ))}
-              <Box borderStyle="round" borderColor="yellow" flexDirection="column" paddingX={1}>
-                <Text>{style.bold(`Allow zer0 to ${approval.description}?`)}</Text>
-                {['Yes', `Yes, and don't ask again for ${approval.tool} this session`, 'No, tell zer0 what to do instead'].map((o, i) => (
-                  <Text key={o}>{i === approval.sel ? style.accent(`❯ ${o}`) : `  ${o}`}</Text>
-                ))}
-              </Box>
-            </>
-          ) : (
-            visible.map((l, i) => (
-              <Text key={i} wrap="truncate">
-                {l || ' '}
-              </Text>
-            ))
-          )}
-        </Box>
-        {sidebar > 0 && (
-          <Box flexDirection="column" width={sidebar} borderStyle="single" borderTop={false} borderRight={false} borderBottom={false} borderColor="gray" paddingX={1}>
-            <Text>{style.bold(saved.title)}</Text>
-            <Text> </Text>
-            <Text>{style.gray('Agent')}  {saved.agent === 'plan' ? 'Plan (read-only)' : 'Build'}</Text>
-            <Text wrap="truncate">{style.gray('Model')}  {saved.model || style.yellow('none yet (ctrl+x m)')}</Text>
-            <Text wrap="truncate">{style.gray('Folder')} {cwd}</Text>
-            {opts.project && <Text>{style.gray('Rules')}  {opts.project}</Text>}
-            <Text> </Text>
-            <Text>{style.gray('Context')}</Text>
-            <Text>  {(saved.usage.input + saved.usage.output).toLocaleString()} tokens</Text>
-            <Text>  {saved.messages.length} messages</Text>
-            <Text> </Text>
-            <Text>{style.gray('Changed files')}</Text>
-            {changedFiles.length ? changedFiles.slice(0, 8).map((f) => <Text key={f} wrap="truncate">  {style.green('●')} {f}</Text>) : <Text>  {style.gray('none yet')}</Text>}
-            <Text> </Text>
-            <Text>{style.gray('Always allowed')}</Text>
-            <Text wrap="truncate">  {autoApprove ? 'everything (auto-approve)' : [...trusted.current].join(', ') || style.gray('nothing yet')}</Text>
-          </Box>
+      <Box flexDirection="column" width={contentW} flexGrow={1}>
+        {dialog ? (
+          <DialogView dialog={dialog} filter={filter} sel={dsel} height={bodyH} width={contentW} />
+        ) : approval ? (
+          <ApprovalView approval={approval} width={contentW} lines={visible} height={bodyH} />
+        ) : (
+          visible.map((l, i) => (
+            <Text key={i} wrap="truncate">
+              {l || ' '}
+            </Text>
+          ))
         )}
       </Box>
       {suggestRows > 0 && (
-        <Box flexDirection="column" paddingX={2}>
+        <Box width={contentW} flexDirection="column" backgroundColor={theme.panel} paddingX={1} paddingY={1}>
           {suggestions.slice(0, suggestRows).map((s, i) => (
-            <Text key={s.label} wrap="truncate">
-              {i === suggest ? style.accent(`❯ ${s.label}`) : `  ${s.label}`}
-              {s.hint ? style.gray(`  ${s.hint}`) : ''}
+            <Text key={s.label} wrap="truncate" backgroundColor={i === suggest ? theme.selected : undefined}>
+              {pad(`${i === suggest ? style.accent(s.label) : s.label}${s.hint ? style.gray(`  ${s.hint}`) : ''}`, contentW - 2)}
             </Text>
           ))}
         </Box>
       )}
-      <Box borderStyle="round" borderColor={leader ? 'yellow' : busy ? 'gray' : saved.agent === 'plan' ? 'yellow' : 'cyan'} paddingX={1} flexDirection="column">
+      <Box width={contentW} borderStyle="round" borderColor={saved.agent === 'plan' ? '#FBBF24' : leader ? theme.accent : theme.border} paddingX={1}>
         <Prompt value={value} cursor={cursor} busy={!!busy} />
       </Box>
-      <Text wrap="truncate">
-        {' '}
-        {flash ? style.yellow(flash) : leader ? style.yellow('ctrl+x … m model · l sessions · n new · u undo · a auto-approve · h help') : style.gray(`${saved.model} · tab ${saved.agent === 'plan' ? 'build' : 'plan'} · @ file · ! shell · ctrl+p commands · ctrl+x m model · ctrl+x l sessions · esc interrupt`)}
-      </Text>
+      <Box width={contentW} justifyContent="space-between" paddingX={2}>
+        <Text wrap="truncate">{status}</Text>
+        <Text wrap="truncate">{style.gray(saved.model || 'no model yet')}</Text>
+      </Box>
     </Box>
   );
 }
 
-function welcome(version: string, model: string, cwd: string, project: string | null, width: number): string[] {
-  const logo = [' ███████ ███████ ██████   ██████ ', '    ███  ██      ██   ██ ██  ████', '   ███   █████   ██████  ██ ██ ██', '  ███    ██      ██   ██ ████  ██', ' ███████ ███████ ██   ██  ██████ '];
-  return [
-    '',
-    ...(width >= 40 ? logo.map((l) => style.accent(l)) : [style.bold('zer0')]),
-    '',
-    `${style.bold('zer0')} ${style.gray(version)}  ${style.gray('a coding agent in your terminal')}`,
-    `${style.gray('model ')} ${model}`,
-    `${style.gray('folder')} ${cwd}${project ? style.gray(`  (${project})`) : ''}`,
-    '',
-    style.gray('Ask for anything in this project. Try:'),
-    `  ${style.accent('›')} explain how this project is organised`,
-    `  ${style.accent('›')} find and fix the failing test`,
-    `  ${style.accent('›')} @README.md make this clearer`,
-    '',
-    style.gray('tab switches Build / Plan · ctrl+p for commands · ctrl+x h for keys'),
-  ];
-}
-
 function Prompt({ value, cursor, busy }: { value: string; cursor: number; busy: boolean }) {
   const shown = value.split('\n').slice(-6).join('\n');
-  const offset = value.length - shown.length;
-  const c = cursor - offset;
+  const c = cursor - (value.length - shown.length);
+  const mark = value.startsWith('!') ? style.yellow('!') : style.gray('>');
   if (!value)
     return (
       <Text>
-        {style.accent('› ')}
-        {style.inverse(' ')}
-        {style.gray(busy ? ' zer0 is working. Type to queue a message, esc to interrupt' : ' Ask zer0 anything · @ to attach a file · ! to run a command')}
+        {mark} {style.inverse(' ')}
+        {style.gray(busy ? 'zer0 is working… type to queue a message' : 'Try "find and fix the failing test" · @ attach a file · ! run a command')}
       </Text>
     );
-  const before = shown.slice(0, Math.max(0, c));
   const at = shown[c] ?? ' ';
-  const after = shown.slice(c + 1);
-  const mode = value.startsWith('!') ? style.yellow('$ ') : style.accent('› ');
   return (
     <Text>
-      {mode}
-      {before}
+      {mark} {shown.slice(0, Math.max(0, c))}
       {at === '\n' ? `${style.inverse(' ')}\n` : style.inverse(at)}
-      {after}
+      {shown.slice(c + 1)}
     </Text>
   );
 }
 
-function DialogView({ dialog, filter, sel, height, width }: { dialog: NonNullable<Dialog>; filter: string; sel: number; height: number; width: number }) {
-  const shown = dialog.items.filter((i) => `${i.label} ${i.hint ?? ''}`.toLowerCase().includes(filter.toLowerCase()));
-  const room = Math.max(3, height - 5);
-  const start = Math.max(0, Math.min(sel - Math.floor(room / 2), shown.length - room));
-  if (dialog.input)
-    return (
-      <Box borderStyle="round" borderColor="cyan" flexDirection="column" paddingX={1} width={Math.min(width, 90)}>
-        <Text>
-          {style.bold(dialog.title)}
-          {style.gray('   paste · enter to save · esc to cancel')}
-        </Text>
-        <Text> </Text>
-        <Text>
-          {style.gray(`${dialog.input.label} `)}
-          {style.accent('› ')}
-          {/* Secrets show only their length, never their characters. */}
-          {dialog.input.secret ? '•'.repeat(Math.min(filter.length, 48)) : filter}
-          {style.inverse(' ')}
-        </Text>
-        {dialog.input.note && <Text wrap="wrap">{style.gray(dialog.input.note)}</Text>}
-      </Box>
-    );
+/** Claude Code-style permission box: what is about to happen, then numbered choices. */
+function ApprovalView({ approval, width, lines, height }: { approval: { tool: string; description: string; args: Record<string, unknown>; sel: number }; width: number; lines: string[]; height: number }) {
+  const a = approval.args;
+  const path = String(a['path'] ?? '');
+  const inner = width - 4;
+  const preview: string[] =
+    approval.tool === 'edit_file'
+      ? diffLines([...String(a['old_string'] ?? '').split('\n').map((l) => `-${l}`), ...String(a['new_string'] ?? '').split('\n').map((l) => `+${l}`)], inner, 10)
+      : approval.tool === 'write_file'
+        ? diffLines(String(a['content'] ?? '').split('\n').map((l) => `+${l}`), inner, 8)
+        : approval.tool === 'run_command'
+          ? [style.code(pad(`  ${style.yellow('$')} ${String(a['command'] ?? '')}`, inner))]
+          : [];
+  const [title, question] =
+    approval.tool === 'edit_file' ? ['Edit file', `Do you want to make this edit to ${style.bold(path)}?`]
+    : approval.tool === 'write_file' ? ['Write file', `Do you want to write ${style.bold(path)}?`]
+    : approval.tool === 'run_command' ? ['Run command', 'Do you want to run this command?']
+    : ['Allow access', `Allow zer0 to ${approval.description}?`];
+  const verb = stepTitle(approval.tool, '').replace(/\(.*$/, '').replace(/\x1b\[[0-9;]*m/g, '') || approval.tool; // eslint-disable-line no-control-regex
+  const options = ['Yes', `Yes, and don't ask again for ${verb.toLowerCase()} this session`, 'No, and tell zer0 what to do differently (esc)'];
+  const boxH = preview.length + options.length + 6;
   return (
-    <Box borderStyle="round" borderColor="cyan" flexDirection="column" paddingX={1} width={Math.min(width, 90)}>
-      <Text>
-        {style.bold(dialog.title)}
-        {style.gray('   type to filter · ↑↓ · enter · esc')}
-      </Text>
-      <Text>
-        {style.accent('› ')}
-        {filter || style.gray('filter')}
-      </Text>
-      {dialog.loading && <Text>{style.gray('Loading…')}</Text>}
-      {!dialog.loading && !shown.length && <Text>{style.gray('Nothing here.')}</Text>}
-      {shown.slice(start, start + room).map((item, i) => (
-        <Text key={`${item.label}-${i}`} wrap="truncate">
-          {start + i === sel ? style.accent(`❯ ${item.label}`) : `  ${item.label}`}
-          {item.hint ? style.gray(`  ${item.hint}`) : ''}
+    <>
+      {lines.slice(Math.max(0, lines.length - Math.max(0, height - boxH))).map((l, i) => (
+        <Text key={i} wrap="truncate">
+          {l || ' '}
         </Text>
       ))}
+      <Box borderStyle="round" borderColor={theme.border} flexDirection="column" paddingX={1} width={width}>
+        <Text>{style.bold(title)}</Text>
+        {preview.length > 0 && <Text> </Text>}
+        {preview.map((l, i) => (
+          <Text key={i} wrap="truncate">
+            {l}
+          </Text>
+        ))}
+        <Text> </Text>
+        <Text wrap="truncate">{question}</Text>
+        {options.map((o, i) => (
+          <Text key={o} wrap="truncate">
+            {i === approval.sel ? style.accent(`❯ ${i + 1}. ${o}`) : style.gray(`  ${i + 1}. `) + o}
+          </Text>
+        ))}
+      </Box>
+    </>
+  );
+}
+
+/** A floating panel (opencode-style) for the palette, models, sessions, connect and key entry. */
+function DialogView({ dialog, filter, sel, height, width }: { dialog: NonNullable<Dialog>; filter: string; sel: number; height: number; width: number }) {
+  const w = Math.min(width, 76);
+  const rowW = w - 4;
+  const shown = dialog.items.filter((i) => `${i.label} ${i.hint ?? ''}`.toLowerCase().includes(filter.toLowerCase()));
+  const room = Math.max(3, height - 8);
+  const start = Math.max(0, Math.min(sel - Math.floor(room / 2), shown.length - room));
+  const header = (
+    <Box justifyContent="space-between">
+      <Text>{style.bold(dialog.title)}</Text>
+      <Text>{style.gray('esc')}</Text>
+    </Box>
+  );
+  return (
+    <Box width={width} justifyContent="center" marginTop={1}>
+      <Box flexDirection="column" width={w} backgroundColor={theme.panel} paddingX={2} paddingY={1}>
+        {header}
+        <Text> </Text>
+        {dialog.input ? (
+          <>
+            <Text>
+              {style.gray(`${dialog.input.label}  `)}
+              {/* Secrets show only their length, never their characters. */}
+              {dialog.input.secret ? '•'.repeat(Math.min(filter.length, 48)) : filter}
+              {style.inverse(' ')}
+            </Text>
+            {dialog.input.note && (
+              <>
+                <Text> </Text>
+                <Text wrap="wrap">{style.gray(dialog.input.note)}</Text>
+              </>
+            )}
+            <Text> </Text>
+            <Text>{style.gray('paste · enter to save')}</Text>
+          </>
+        ) : (
+          <>
+            <Text>
+              {style.accent('› ')}
+              {filter || style.gray('Search')}
+            </Text>
+            <Text> </Text>
+            {dialog.loading && <Text>{style.gray('Loading…')}</Text>}
+            {!dialog.loading && !shown.length && <Text>{style.gray('Nothing here.')}</Text>}
+            {shown.slice(start, start + room).map((item, i) => {
+              const on = start + i === sel;
+              const hint = item.hint ? style.gray(item.hint) : '';
+              const left = on ? style.accent(item.label) : item.label;
+              return (
+                <Text key={`${item.label}-${i}`} wrap="truncate" backgroundColor={on ? theme.selected : undefined}>
+                  {pad(` ${left}`, rowW - (item.hint ? item.hint.length + 1 : 0))}
+                  {hint}
+                  {item.hint ? ' ' : ''}
+                </Text>
+              );
+            })}
+          </>
+        )}
+      </Box>
     </Box>
   );
 }

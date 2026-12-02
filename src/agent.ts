@@ -39,7 +39,8 @@ export interface AgentIO {
   /** A tool is about to run (after approval). */
   toolStart: (name: string, description: string) => void;
   toolEnd: (name: string, result: ToolResult) => void;
-  approve: (name: string, description: string) => Promise<Approval>;
+  /** Ask before a change; args let the UI preview it (the edit, the file, the command). */
+  approve: (name: string, description: string, args: Record<string, unknown>) => Promise<Approval>;
 }
 
 export interface Session {
@@ -81,7 +82,7 @@ export async function runTurn(providers: Provider[], session: Session, tools: To
         const name = call.function.name;
         const description = tool.describe(args);
         const needsAsk = tool.risk(args) === 'change' && !session.autoApprove && !session.trusted.has(name);
-        const decision: Approval = needsAsk ? await io.approve(name, description) : 'yes';
+        const decision: Approval = needsAsk ? await io.approve(name, description, args) : 'yes';
         if (decision === 'always') session.trusted.add(name);
         if (decision === 'no') result = { content: 'The user declined this action. Ask what they want instead, or try another approach.', isError: true };
         else {

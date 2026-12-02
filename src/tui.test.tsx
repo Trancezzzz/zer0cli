@@ -80,7 +80,7 @@ describe('full-screen TUI', () => {
     const first = await t.until('Connect a provider');
     expect(first).toContain('Anthropic');
     expect(first).toContain('OPENROUTER_API_KEY');
-    expect(first).toMatch(/Model\s+none yet/);
+    expect(first).toContain('no model yet');
     await t.type('anthro');
     await t.type('\r');
     await t.until('Connect Anthropic');
@@ -89,7 +89,7 @@ describe('full-screen TUI', () => {
     expect(typed).not.toContain('sk-ant-secret');
     expect(typed).toContain('console.anthropic.com');
     await t.type('\x1b');
-    await t.until('Ask zer0 anything');
+    await t.until('Try "find and fix');
     app.unmount();
   }, 20_000);
 
@@ -105,19 +105,19 @@ describe('full-screen TUI', () => {
       patchConsole: false,
     });
 
-    const welcome = await t.until('a coding agent in your terminal');
+    const welcome = await t.until('Welcome to');
     expect(welcome).toContain('BUILD');
-    expect(welcome).toContain('Changed files'); // sidebar on a wide terminal
+    expect(welcome).toContain('Tips for getting started');
 
     await t.type('make hello.txt');
     await t.type('\r');
-    await t.until('Allow zer0 to write hello.txt (1 lines)?');
+    const ask = await t.until('Do you want to write hello.txt?');
+    expect(ask).toContain('+ hi there'); // preview of what will be written
     await t.type('a'); // "always"
     const done = await t.until('hello.txt now says hi');
     expect(readFileSync(join(cwd, 'hello.txt'), 'utf8')).toBe('hi there');
-    expect(done).toContain('◆ write hello.txt');
+    expect(done).toContain('Write(hello.txt)');
     expect(done).toContain('+ hi there'); // the diff
-    expect(done).toMatch(/Always allowed[\s│]+write_file/); // sidebar
     expect(done).toContain('make hello.txt'); // session title
 
     await t.type('\t');
@@ -129,7 +129,7 @@ describe('full-screen TUI', () => {
     await t.type('\r');
     await t.until('demo/smart');
     await t.type('\x1b'); // esc closes
-    await t.until('Ask zer0 anything');
+    await t.until('Try "find and fix');
     app.unmount();
   }, 20_000);
 });
