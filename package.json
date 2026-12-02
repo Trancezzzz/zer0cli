@@ -1,0 +1,19 @@
+{
+  "name": "@zer0bot/cli",
+  "version": "0.1.0",
+  "description": "zer0: a coding agent in your terminal, using any model connected in zer0bot",
+  "type": "module",
+  "bin": { "zer0": "./dist/zer0.mjs" },
+  "files": ["dist"],
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "esbuild src/main.ts --bundle --platform=node --format=esm --target=node20 --outfile=dist/zer0.mjs --banner:js=\"#!/usr/bin/env node\"",
+    "typecheck": "tsc -p .",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "esbuild": "^0.28.2",
+    "vitest": "^5.1.2"
+  }
+}
