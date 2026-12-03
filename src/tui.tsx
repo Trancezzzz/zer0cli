@@ -901,29 +901,42 @@ export function App(opts: TuiOptions) {
   }, [mention, value, cursor, files, custom]);
 
   // --- keys ------------------------------------------------------------------------------------
+  // Ctrl+C, like Claude Code: close a panel, stop zer0, clear what you typed; on an empty prompt,
+  // press it twice to quit. On Windows a press can also arrive as a console signal (SIGINT), which would
+  // otherwise kill zer0 on the spot (no resume hint); both lead here, and one press arriving both ways
+  // counts once.
+  const ctrlC = useRef<(from: 'key' | 'signal') => void>(() => {});
+  const lastPress = useRef<{ at: number; from: string }>({ at: 0, from: '' });
+  ctrlC.current = (from) => {
+    const now = Date.now();
+    if (lastPress.current.from !== from && now - lastPress.current.at < 200) return;
+    lastPress.current = { at: now, from };
+    if (dialog) return setDialog(null);
+    if (approval) {
+      approval.resolve('no');
+      setApproval(null);
+    }
+    if (abort.current) return void abort.current.abort();
+    if (approval) return;
+    if (value) {
+      lastCtrlC.current = 0;
+      return setInput('');
+    }
+    if (now - lastCtrlC.current < 1500) return setQuitting(true);
+    lastCtrlC.current = now;
+    say('Press ctrl+c again to quit');
+  };
+  useEffect(() => {
+    const onSignal = () => ctrlC.current('signal');
+    process.on('SIGINT', onSignal);
+    return () => void process.off('SIGINT', onSignal);
+  }, []);
   useInput((input, key) => {
     if (opts.fullscreen && !dialog && (key.pageUp || key.pageDown)) {
       const page = Math.max(3, rows - 10);
       return setScroll((s) => (key.pageUp ? s + page : Math.max(0, s - page)));
     }
-    // Ctrl+C, like Claude Code: close a panel, stop zer0, clear what you typed; on an empty prompt,
-    // press it twice to quit.
-    if (key.ctrl && input === 'c') {
-      if (dialog) return setDialog(null);
-      if (approval) {
-        approval.resolve('no');
-        setApproval(null);
-      }
-      if (abort.current) return void abort.current.abort();
-      if (approval) return;
-      if (value) {
-        lastCtrlC.current = 0;
-        return setInput('');
-      }
-      if (Date.now() - lastCtrlC.current < 1500) return setQuitting(true);
-      lastCtrlC.current = Date.now();
-      return say('Press ctrl+c again to quit');
-    }
+    if (key.ctrl && input === 'c') return ctrlC.current('key');
     if (approval) {
       const pick = (a: Approval | 'project') => {
         approval.resolve(a as Approval);
@@ -1391,6 +1404,7 @@ export async function startTui(opts: TuiOptions): Promise<void> {
   }
   const app = render(<App {...opts} onSession={(s) => (last.session = s)} />, { exitOnCtrlC: false });
   await app.waitUntilExit();
+  process.on('SIGINT', () => {}); // the same ctrl+c can still arrive as a console signal while zer0 shuts down
   if (opts.fullscreen) {
     process.off('exit', restore);
     restore();
