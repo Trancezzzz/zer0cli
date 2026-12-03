@@ -48,8 +48,14 @@ export interface TuiOptions {
   tools: Tool[];
   cwd: string;
   version: string;
-  /** A session to continue (zer0 -c). */
+  /** A session to continue (zer0 -c, zer0 -r <id>). */
   resume?: SavedSession;
+  /** zer0 -r: open the session picker on start. */
+  pickSession?: boolean;
+  /** --dangerously-skip-permissions: shown as a warning while auto-approve is on. */
+  dangerous?: boolean;
+  /** Told about the session each time it's saved (for the "resume with" hint on quit). */
+  onSession?: (s: SavedSession) => void;
   /** null: nothing chosen yet, so the app opens the model (or connect) dialog first. */
   model: string | null;
   autoApprove: boolean;
@@ -154,6 +160,7 @@ export function App(opts: TuiOptions) {
   useEffect(() => void projectFiles(cwd).then(setFiles), [cwd]);
   // First run: nothing connected → connect a provider; connected but no model chosen → pick one.
   useEffect(() => {
+    if (opts.pickSession) return openSessions(true);
     if (saved.model) return;
     if (providers.some((p) => p.source !== 'local')) openModels();
     else openConnect();
@@ -188,6 +195,7 @@ export function App(opts: TuiOptions) {
   };
 
   const persist = () => {
+    opts.onSession?.(saved);
     try {
       saveSession(saved);
     } catch {
@@ -511,20 +519,38 @@ export function App(opts: TuiOptions) {
           },
         })),
     });
-  const openSessions = () =>
+  /** Sessions in this folder, newest first, grouped by day; enter resumes one. */
+  function openSessions(onStart = false) {
+    const list = listSessions(cwd);
+    const day = (t: number) => {
+      const d = Math.floor((new Date().setHours(0, 0, 0, 0) - new Date(t).setHours(0, 0, 0, 0)) / 86_400_000);
+      return d <= 0 ? 'Today' : d === 1 ? 'Yesterday' : d < 7 ? 'This week' : 'Earlier';
+    };
     openDialog({
-      title: 'Sessions in this folder',
-      items: listSessions(cwd).map((s) => ({
-        label: s.title,
-        hint: `${ago(s.updatedAt)} · ${s.model}`,
-        run: () => {
-          persist();
-          setSaved(s);
-          undo.current = [];
-          turns.current = [];
-              },
-      })),
+      title: onStart ? 'Resume a session' : 'Sessions in this folder',
+      note: list.length ? undefined : 'No sessions in this folder yet. Esc to start a new one.',
+      items: [
+        ...(onStart ? [{ label: 'Start a new session', icon: '+', group: ' ', run: () => {} }] : []),
+        ...list.map((x): DialogItem => {
+          const asks = x.entries.filter((e) => e.kind === 'user').length;
+          return {
+            label: x.title,
+            icon: x.id === saved.id ? '●' : undefined,
+            hint: `${ago(x.updatedAt)} · ${asks} ${asks === 1 ? 'message' : 'messages'} · ${x.id.slice(0, 8)}`,
+            group: day(x.updatedAt),
+            run: () => {
+              if (x.id === saved.id) return;
+              persist();
+              setSaved(x);
+              undo.current = [];
+              turns.current = [];
+              say(`Resumed "${x.title}" · ${x.model}`);
+            },
+          };
+        }),
+      ],
     });
+  }
   const openHelp = () =>
     openDialog({
       title: 'Keys',
@@ -549,7 +575,8 @@ export function App(opts: TuiOptions) {
   };
   const COMMANDS: { name: string; hint: string; run: () => void }[] = [
     { name: '/new', hint: 'start a new session', run: startNew },
-    { name: '/sessions', hint: 'open an earlier session', run: openSessions },
+    { name: '/resume', hint: 'resume an earlier session', run: () => openSessions() },
+    { name: '/sessions', hint: 'open an earlier session', run: () => openSessions() },
     { name: '/models', hint: 'switch model', run: () => openModels() },
     { name: '/connect', hint: 'connect a provider (paste an API key)', run: openConnect },
     { name: '/disconnect', hint: 'forget a saved API key', run: openDisconnect },
@@ -610,7 +637,14 @@ export function App(opts: TuiOptions) {
     { name: '/skills', hint: 'skills the model can load: switch on or off', run: () => openSkills() },
     { name: '/plugins', hint: 'plugins (commands, skills, MCP servers): switch on or off', run: () => openPlugins() },
     { name: '/help', hint: 'keys and commands', run: openHelp },
-    { name: '/exit', hint: 'quit', run: () => exit() },
+    {
+      name: '/exit',
+      hint: 'quit',
+      run: () => {
+        persist();
+        exit();
+      },
+    },
   ];
   // Your own commands (.zer0/commands/*.md, plugins…); built-in names win.
   const custom = useMemo(() => loadCommands(cwd, undefined, pluginCommandDirs(plugins)).filter((c) => !COMMANDS.some((b) => b.name === c.name)), [cwd, plugins]); // eslint-disable-line react-hooks/exhaustive-deps -- COMMANDS names are fixed
@@ -848,7 +882,10 @@ export function App(opts: TuiOptions) {
     // Ctrl+C: stop, or quit when pressed twice.
     if (key.ctrl && input === 'c') {
       if (abort.current) return void abort.current.abort();
-      if (Date.now() - lastCtrlC.current < 1500) return exit();
+      if (Date.now() - lastCtrlC.current < 1500) {
+        persist();
+        return exit();
+      }
       lastCtrlC.current = Date.now();
       return say('Press ctrl+c again to quit');
     }
@@ -1005,7 +1042,9 @@ export function App(opts: TuiOptions) {
       ? style.yellow('ctrl+x … m model · c connect · l sessions · n new · u undo · a auto-accept · h help')
       : saved.agent === 'plan'
         ? style.yellow('⏸ plan mode on (tab to switch)')
-        : autoApprove
+        : autoApprove && opts.dangerous
+          ? style.red(style.bold('⚠ permissions skipped: zer0 acts without asking (ctrl+x a to stop)'))
+          : autoApprove
           ? style.green('⏵⏵ auto-accept on (ctrl+x a)')
           : busy
             ? style.gray('esc to interrupt')
@@ -1244,8 +1283,13 @@ function DialogView({ dialog, filter, sel, rows: termRows, width }: { dialog: No
   );
 }
 
-/** Runs inline in the terminal (like Claude Code): the conversation stays in your scrollback after quitting. */
+/** Runs inline (like Claude Code): the conversation stays in your scrollback; after quitting, says how to resume. */
 export async function startTui(opts: TuiOptions): Promise<void> {
-  const app = render(<App {...opts} />, { exitOnCtrlC: false });
+  const last: { session: SavedSession | null } = { session: null };
+  const app = render(<App {...opts} onSession={(s) => (last.session = s)} />, { exitOnCtrlC: false });
   await app.waitUntilExit();
+  const current = last.session;
+  if (current?.entries.some((e) => e.kind === 'user')) {
+    process.stdout.write(`\n${style.gray('Resume this session with:')}\n${style.lavender(`zer0 --resume ${current.id}`)}\n`);
+  }
 }

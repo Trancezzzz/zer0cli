@@ -70,3 +70,17 @@ export function listSessions(cwd: string, all = false, dir = sessionsDir()): Sav
 }
 
 export const deleteSession = (id: string, dir = sessionsDir()) => rmSync(join(dir, `${id}.json`), { force: true });
+
+/**
+ * A session for `zer0 --resume <query>`: an id (or its first characters), else words from the title.
+ * This folder's sessions first, then any folder (the caller checks the folder matches).
+ */
+export function findSession(query: string, cwd: string, dir = sessionsDir()): SavedSession | undefined {
+  const q = query.trim().toLowerCase();
+  if (!q) return undefined;
+  for (const list of [listSessions(cwd, false, dir), listSessions(cwd, true, dir)]) {
+    const hit = (q.length >= 4 && list.find((s) => s.id.toLowerCase().startsWith(q))) || list.find((s) => s.title.toLowerCase().includes(q));
+    if (hit) return hit;
+  }
+  return undefined;
+}

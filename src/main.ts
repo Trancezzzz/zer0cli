@@ -1,11 +1,11 @@
 import { createInterface } from 'node:readline/promises';
-import { resolve } from 'node:path';
+import { parseArgs } from './args';
 import { listAllModels, type Part } from './api';
 import { withAttachments } from './attach';
 import { projectInstructions, runTurn, systemPrompt, type AgentIO, type Approval, type Session } from './agent';
 import { configDir, loadProviders, loadState, PRESETS, route, type Provider } from './config';
 import { serveLocalWorker } from './local-worker';
-import { listSessions } from './sessions';
+import { findSession, listSessions } from './sessions';
 import { connectMcp } from './mcp';
 import { runMcpCommand } from './mcp-cli';
 import { loadPlugins, loadSkills, pluginCommandDirs, skillTool } from './extensions';
@@ -37,10 +37,14 @@ Usage:
 Options:
   -m, --model <id>   model to use (provider/model)
   -y, --yes          don't ask before editing files or running commands
+      --dangerously-skip-permissions
+                     same as --yes, for every tool (MCP too), with a warning. Rules
+                     that block an action still apply. Only use it somewhere disposable.
   -C, --cwd <dir>    work in another folder
       --models       list models from every connected provider
       --status       show connected providers
   -c, --continue     continue the last session in this folder
+  -r, --resume [id]  pick a session to resume, or resume one by id or title words
   -v, --version      print the version
   -h, --help         show this help
 
@@ -53,36 +57,6 @@ In the app: tab switches Build / Plan, @ attaches a file, ! runs a shell command
 commands, ctrl+x then m / c / l / n / u picks a model, connects a provider, opens sessions, starts a
 new one or undoes the last change. Esc interrupts; ctrl+c twice quits.`;
 
-interface Args {
-  model?: string;
-  yes: boolean;
-  cwd: string;
-  prompt: string;
-  models: boolean;
-  status: boolean;
-  help: boolean;
-  version: boolean;
-  continue: boolean;
-}
-
-export function parseArgs(argv: string[]): Args {
-  const a: Args = { yes: false, cwd: process.cwd(), prompt: '', models: false, status: false, help: false, version: false, continue: false };
-  const rest: string[] = [];
-  for (let i = 0; i < argv.length; i++) {
-    const x = argv[i]!;
-    if (x === '-m' || x === '--model') a.model = argv[++i];
-    else if (x === '-y' || x === '--yes') a.yes = true;
-    else if (x === '-C' || x === '--cwd') a.cwd = resolve(argv[++i] ?? '.');
-    else if (x === '--models') a.models = true;
-    else if (x === '--status') a.status = true;
-    else if (x === '-h' || x === '--help') a.help = true;
-    else if (x === '-v' || x === '--version') a.version = true;
-    else if (x === '-c' || x === '--continue') a.continue = true;
-    else rest.push(x);
-  }
-  a.prompt = rest.join(' ').trim();
-  return a;
-}
 
 const CONNECT_HELP = [
   "zer0 isn't connected to any AI provider yet. Either:",
@@ -191,12 +165,28 @@ async function main() {
   }
 
   // -c: pick up where the last session in this folder left off (its model too, unless -m says otherwise).
-  const last = args.continue ? listSessions(args.cwd)[0] : undefined;
+  // -r <id or words>: that session. -r alone: the app opens a session picker.
+  let last = args.continue ? listSessions(args.cwd)[0] : undefined;
   if (args.continue && !last) console.error(dim('No earlier session in this folder; starting a new one.'));
+  if (typeof args.resume === 'string') {
+    last = findSession(args.resume, args.cwd);
+    if (!last) {
+      console.error(red(`No session matches "${args.resume}".`) + dim(' Run zer0 -r to pick one.'));
+      process.exitCode = 1;
+      return;
+    }
+    if (last.cwd !== args.cwd) {
+      console.error(red(`That session belongs to ${last.cwd}.`) + dim(` Resume it there: zer0 -C "${last.cwd}" -r ${last.id.slice(0, 8)}`));
+      process.exitCode = 1;
+      return;
+    }
+  }
+  if (args.dangerous) console.error(red(bold('⚠ Permissions skipped: zer0 will edit files and run commands without asking.')));
   const model = await pickModel(providers, args.model ?? last?.model);
   const piped = !process.stdin.isTTY ? (await readPiped(args.prompt ? 300 : Infinity)).trim() : '';
   if (args.prompt || piped || !process.stdout.isTTY) {
     if (!args.prompt && !piped) return void console.error('Nothing to do: pass a task, e.g. zer0 "add a README".');
+    if (args.resume === true) return void console.error('-r on its own opens a picker in the app. To resume in a one-off task, give the session: zer0 -r <id> "…"');
     if (!model) {
       console.error(red(CONNECT_HELP));
       process.exitCode = 1;
@@ -216,7 +206,7 @@ async function main() {
     return;
   }
   const { startTui } = await import('./tui');
-  await startTui({ providers, tools: createTools(args.cwd), cwd: args.cwd, version, model, autoApprove: args.yes, project: projectInstructions(args.cwd)?.file ?? null, resume: last });
+  await startTui({ providers, tools: createTools(args.cwd), cwd: args.cwd, version, model, autoApprove: args.yes, project: projectInstructions(args.cwd)?.file ?? null, resume: last, pickSession: args.resume === true, dangerous: args.dangerous });
 }
 
 void main();

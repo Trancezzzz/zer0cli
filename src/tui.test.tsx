@@ -8,6 +8,7 @@ import { render } from 'ink';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createTools } from './tools';
 import { App } from './tui';
+import type { SavedSession } from './sessions';
 
 const strip = (s: string) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ''); // eslint-disable-line no-control-regex
 
@@ -144,5 +145,29 @@ describe('TUI', () => {
     expect(existsSync(join(cwd, 'hello.txt'))).toBe(false);
     await t.until('> make hello.txt'); // the prompt is back in the box
     app.unmount();
+  }, 20_000);
+
+  it('saves the session when quitting with ctrl+c twice, for the "resume with" hint', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'zer0-tui-'));
+    const providers = await fakeModel();
+    const t = terminal();
+    const seen: SavedSession[] = [];
+    const app = render(<App providers={providers} tools={createTools(cwd)} cwd={cwd} version="9.9.9" model="demo/fast" autoApprove={true} project={null} onSession={(s) => seen.push(s)} />, {
+      stdout: t.stdout as unknown as NodeJS.WriteStream,
+      stdin: t.stdin as unknown as NodeJS.ReadStream,
+      debug: true,
+      exitOnCtrlC: false,
+      patchConsole: false,
+    });
+    await t.until('a coding agent in your terminal');
+    await t.type('hello');
+    await t.type('\r');
+    await t.until('now says hi'); // the turn finished
+    seen.length = 0;
+    await t.type('\x03');
+    await t.until('Press ctrl+c again to quit');
+    await t.type('\x03');
+    await app.waitUntilExit();
+    expect(seen.at(-1)?.entries.some((e) => e.kind === 'user' && e.text === 'hello')).toBe(true);
   }, 20_000);
 });

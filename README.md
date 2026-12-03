@@ -28,6 +28,8 @@ cd my-project
 zer0                              # interactive
 zer0 -c                           # continue the last session in this folder
 zer0 "fix the failing test"       # one task, plain output
+zer0 --resume                     # pick an earlier session (or: zer0 --resume <id>, zer0 -c for the latest)
+zer0 --dangerously-skip-permissions   # never ask (block rules still apply); only somewhere disposable
 git diff | zer0 "write a commit message"
 zer0 -m anthropic/claude-sonnet-5-5 "review src/"
 ```
@@ -46,7 +48,7 @@ zer0 -m anthropic/claude-sonnet-5-5 "review src/"
 
 Commands: `/init` (write ZER0.md), `/review` (review uncommitted changes), `/commit`, `/compact`
 (summarise to free context), `/rewind` (undo the whole last turn: files and conversation),
-`/copy` (last answer), `/export` (conversation as Markdown), `/context` (how full the context is),
+`/resume` (an earlier session), `/copy` (last answer), `/export` (conversation as Markdown), `/context` (how full the context is),
 `/permissions` (see, add and remove rules), `/mcp` (manage MCP servers), `/skills`, `/plugins`, `/models`, `/connect`, `/sessions`, `/new`, `/undo`, `/auto`, `/help`.
 
 ## Tools and safety
