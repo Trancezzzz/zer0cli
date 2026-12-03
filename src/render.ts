@@ -215,16 +215,17 @@ export const transcriptLines = (entries: Entry[], width: number) => entries.flat
 
 /** The first screen: one compact box, then the essentials. */
 export function welcomeLines(version: string, model: string, cwd: string, project: string | null, width: number): string[] {
-  const w = Math.min(width, 64);
+  // The full folder path; the box grows to fit it, and only a path wider than the window is shortened (from the left).
+  const room = Math.max(20, width - 13);
+  const folder = cwd.length > room ? `…${cwd.slice(-(room - 1))}` : cwd;
+  const w = Math.min(width, Math.max(64, folder.length + (project ? project.length + 5 : 0) + 13));
   const box = (s: string) => `${style.violet('│')} ${pad(s, w - 4)} ${style.violet('│')}`;
-  const home = cwd.replace(process.env['USERPROFILE'] ?? process.env['HOME'] ?? '\0', '~');
   return [
     style.violet(`╭${'─'.repeat(w - 2)}╮`),
     box(`${style.violet('◆')} ${style.bold(style.lavender('zer'))}${style.bold(style.accent('0'))} ${style.gray(`v${version} · a coding agent in your terminal`)}`),
     box(''),
     box(`${style.gray('model')}  ${model || style.yellow('none yet: /models')}`),
-    box(`${style.gray('folder')} ${home}${project ? style.gray(`  ·  ${project}`) : ''}`),
+    box(`${style.gray('folder')} ${folder}${project && folder.length + project.length + 5 <= w - 11 ? style.gray(`  ·  ${project}`) : ''}`),
     style.violet(`╰${'─'.repeat(w - 2)}╯`),
-    style.gray(`  /help · /models · /connect · tab plan mode · @ file · ! shell`),
   ];
 }

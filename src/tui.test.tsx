@@ -109,7 +109,8 @@ describe('TUI', () => {
 
     const welcome = await t.until('a coding agent in your terminal');
     expect(welcome).toContain('build');
-    expect(welcome).toContain('/help · /models');
+    expect(welcome).not.toContain('/help · /models'); // no hint line under the box
+    expect(welcome).toContain(cwd); // the full folder path
 
     await t.type('make hello.txt');
     await t.type('\r');

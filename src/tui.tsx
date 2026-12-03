@@ -12,7 +12,8 @@ import { projectFiles, READ_ONLY, runShell, type Tool } from './tools';
 import { listRules, loadRules, saveRule, suggestRule } from './permissions';
 import { loadCommands, runCustom } from './commands';
 import { loadHooks } from './hooks';
-import { bar, contextUsage, copyToClipboard, sessionMarkdown } from './session-tools';
+import { bar, contextUsage, copyToClipboard, rememberNote, sessionMarkdown } from './session-tools';
+import { runDoctor } from './doctor';
 import { contextBudget } from './context';
 import { withAttachments } from './attach';
 import { createMcp, saveMcpServer, type Mcp, type McpStatus } from './mcp';
@@ -235,6 +236,7 @@ export function App(opts: TuiOptions) {
     // A checkpoint: where this turn starts, and every file it changes (for /rewind).
     setScroll(0);
     const turn = { messages: saved.messages.length, prompt: text, changes: [] as { path: string; before: string | null }[] };
+    const started = Date.now();
     turns.current.push(turn);
     if (turns.current.length > MAX_TURNS) turns.current.splice(0, turns.current.length - MAX_TURNS);
     const ctrl = new AbortController();
@@ -309,6 +311,8 @@ export function App(opts: TuiOptions) {
       setBusy(null);
       persist();
       refresh();
+      // A long turn just finished: ring the terminal bell (taskbar flash / tab badge) in case you switched away.
+      if (!ctrl.signal.aborted && Date.now() - started > 30_000 && !process.env['ZER0_NO_BELL']) process.stdout.write('\x07');
       const next = queue.current.shift();
       if (next) setTimeout(() => void ask(next), 0);
     }
@@ -577,11 +581,15 @@ export function App(opts: TuiOptions) {
         ['ctrl+←/→, home/end', 'move by word / to line start or end'],
         ['ctrl+w, ctrl+u, ctrl+k', 'delete word / to line start / to line end'],
         ['tab', 'switch Build / Plan (or accept a suggestion)'],
-        ['@file', 'attach a file · !command runs a shell command'],
+        ['@file', 'attach a file or image'],
+        ['!command', 'run a shell command yourself'],
+        ['# note', 'remember it for this project (added to ZER0.md)'],
+        ['/', 'commands: /models /connect /resume /doctor /context …'],
+        ['pgup / pgdn', 'scroll (full screen)'],
         ['esc', 'interrupt zer0 · close · clear the prompt'],
         ['ctrl+p', 'command palette'],
         ['ctrl+x then m / c / l / n / u / r / a', 'models · connect · sessions · new · undo · rewind turn · auto-approve'],
-        ['ctrl+c twice', 'quit'],
+        ['ctrl+c', 'stop · clear the prompt · twice to quit'],
       ].map(([k, d]) => ({ label: k!, hint: d, run: () => {} })),
     });
   const toggleAuto = () => {
@@ -626,6 +634,22 @@ export function App(opts: TuiOptions) {
       },
     },
     { name: '/permissions', hint: 'rules that always allow or block actions', run: () => openPermissions() },
+    {
+      name: '/doctor',
+      hint: 'check the setup: model, providers, shell, search, MCP',
+      run: () => {
+        openDialog({ title: 'Doctor', items: [], loading: true });
+        void runDoctor(providers, saved.model, cwd, mcpStatus()).then((checks) => {
+          const bad = checks.filter((c) => c.ok === false).length;
+          openDialog({
+            title: 'Doctor',
+            note: bad ? `${bad} problem${bad === 1 ? '' : 's'} found.` : 'Everything zer0 needs is working.',
+            tone: bad ? 'error' : undefined,
+            items: checks.map((c): DialogItem => ({ label: c.label, icon: c.ok === true ? '✓' : c.ok === false ? '✗' : '○', hint: c.detail, run: () => {} })),
+          });
+        });
+      },
+    },
     {
       name: '/fullscreen',
       hint: 'fill the window (like opencode) or print inline (like Claude Code)',
@@ -866,6 +890,13 @@ export function App(opts: TuiOptions) {
     setBack(-1);
     setInput('');
     if (text.startsWith('!')) return shell(text.slice(1).trim());
+    // "# always use pnpm": saved to the project's instructions for every future session (like Claude Code).
+    if (/^#\s+\S/.test(text)) {
+      const note = text.replace(/^#\s+/, '');
+      const file = rememberNote(cwd, note);
+      notes.current.push(`(From now on in this project: ${note})`);
+      return say(`Remembered in ${file}`);
+    }
     if (text.startsWith('/model ')) return chooseModel(text.slice(7).trim());
     const prompt = text.startsWith('/') ? runCustom(custom, text) : null;
     if (prompt !== null) return void ask(prompt);
@@ -1144,7 +1175,11 @@ export function App(opts: TuiOptions) {
           : busy
             ? style.gray('esc to interrupt')
             : style.gray(opts.fullscreen ? 'pgup/pgdn scroll · ? for shortcuts' : '? for shortcuts');
-  const statusRight = `${style.gray(saved.model || 'no model yet')}${tokens ? style.gray(` · ${tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : tokens} tokens`) : ''} ${style.gray('·')} ${badge}`;
+  // How full the model's context is (what's sent each turn), like Claude Code's meter.
+  const ctxPct = saved.messages.length > 1 ? Math.round((contextUsage(saved.messages).total / contextBudget(route(providers, saved.model)?.provider.kind)) * 100) : 0;
+  const ctxText = ctxPct ? ` · ${ctxPct}% context` : '';
+  const ctxShown = ctxPct >= 90 ? style.red(`${ctxText} (/compact)`) : ctxPct >= 70 ? style.yellow(ctxText) : style.gray(ctxText);
+  const statusRight = `${style.gray(saved.model || 'no model yet')}${tokens ? style.gray(` · ${tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : tokens} tokens`) : ''}${ctxShown} ${style.gray('·')} ${badge}`;
 
   const bottom = (
       <Box ref={bottomRef} flexDirection="column" width={width + 2} paddingX={1} flexShrink={0}>

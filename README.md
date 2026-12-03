@@ -55,6 +55,7 @@ zer0 -m anthropic/claude-sonnet-5-5 "review src/"
 | `shift/alt+enter`, `ctrl+j` | new line |
 | `tab` | **Build** (edits and runs) / **Plan** (read-only, proposes a plan first) |
 | `@path`, `!command` | attach a file or image (png/jpg/gif/webp) · run a shell command |
+| `# note` | remember it for this project (added to ZER0.md) |
 | `ctrl+p` | command palette |
 | `ctrl+x` then `m` / `c` / `l` / `n` / `u` / `a` | models · connect · sessions · new · undo · auto-approve |
 | `ctrl+←/→`, `home/end`, `ctrl+w/u/k` | move and delete by word / line |
@@ -63,7 +64,7 @@ zer0 -m anthropic/claude-sonnet-5-5 "review src/"
 
 Commands: `/init` (write ZER0.md), `/review` (review uncommitted changes), `/commit`, `/compact`
 (summarise to free context), `/rewind` (undo the whole last turn: files and conversation),
-`/resume` (an earlier session), `/copy` (last answer), `/export` (conversation as Markdown), `/context` (how full the context is),
+`/doctor` (check the setup), `/resume` (an earlier session), `/copy` (last answer), `/export` (conversation as Markdown), `/context` (how full the context is),
 `/permissions` (see, add and remove rules), `/mcp` (manage MCP servers), `/skills`, `/plugins`, `/models`, `/connect`, `/sessions`, `/new`, `/undo`, `/auto`, `/help`.
 
 ## Tools and safety

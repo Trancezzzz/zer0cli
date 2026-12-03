@@ -1,9 +1,9 @@
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { listRules, loadRules, ruleFor, saveRule, suggestRule } from './permissions';
-import { bar, contextUsage, sessionMarkdown } from './session-tools';
+import { bar, contextUsage, rememberNote, sessionMarkdown } from './session-tools';
 
 describe('session tools', () => {
   it('exports a conversation as Markdown', () => {
@@ -51,5 +51,18 @@ describe('permission choices', () => {
     expect(ruleFor(loadRules(cwd, user), 'run_command', { command: 'npm test --silent' })).toBe('allow');
     expect(saveRule('allow', 'run_command(npm test*)', 'project', cwd, user, true)).toBe(true);
     expect(JSON.parse(readFileSync(join(cwd, '.zer0', 'settings.json'), 'utf8'))).toEqual({ permissions: { allow: [] } });
+  });
+});
+
+describe('remembering notes', () => {
+  it('adds to the existing instructions file, or starts a ZER0.md', () => {
+    const fresh = mkdtempSync(join(tmpdir(), 'zer0-note-'));
+    expect(rememberNote(fresh, 'always use pnpm  ')).toBe('ZER0.md');
+    expect(rememberNote(fresh, 'tabs, not spaces')).toBe('ZER0.md');
+    expect(readFileSync(join(fresh, 'ZER0.md'), 'utf8')).toBe('# Notes for zer0\n- always use pnpm\n- tabs, not spaces\n');
+    const claude = mkdtempSync(join(tmpdir(), 'zer0-note-'));
+    writeFileSync(join(claude, 'CLAUDE.md'), '# Project\n\nRules.\n\n');
+    expect(rememberNote(claude, 'run tests first')).toBe('CLAUDE.md');
+    expect(readFileSync(join(claude, 'CLAUDE.md'), 'utf8')).toBe('# Project\n\nRules.\n- run tests first\n');
   });
 });

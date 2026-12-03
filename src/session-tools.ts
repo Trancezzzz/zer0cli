@@ -1,3 +1,5 @@
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import type { Message } from './api';
 import { textOf } from './attach';
@@ -58,3 +60,15 @@ export const bar = (fraction: number, width = 24) => {
   const n = Math.round(Math.max(0, Math.min(1, fraction)) * width);
   return `${'█'.repeat(n)}${'░'.repeat(width - n)}`;
 };
+
+/**
+ * `# always use pnpm`: adds a line to the project's instructions (ZER0.md, AGENTS.md or CLAUDE.md,
+ * whichever exists; else a new ZER0.md), so every future session follows it. Returns the file name.
+ */
+export function rememberNote(cwd: string, note: string): string {
+  const file = ['ZER0.md', 'AGENTS.md', 'CLAUDE.md'].find((f) => existsSync(join(cwd, f))) ?? 'ZER0.md';
+  const path = join(cwd, file);
+  const before = existsSync(path) ? readFileSync(path, 'utf8') : '# Notes for zer0\n';
+  writeFileSync(path, `${before.replace(/\s*$/, '')}\n- ${note.trim()}\n`);
+  return file;
+}
