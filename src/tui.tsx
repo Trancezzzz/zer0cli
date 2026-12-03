@@ -11,6 +11,7 @@ import { listSessions, newSession, saveSession, titleFrom, type Agent, type Entr
 import { projectFiles, READ_ONLY, runShell, type Tool } from './tools';
 import { loadRules } from './permissions';
 import { loadCommands, runCustom } from './commands';
+import { loadHooks } from './hooks';
 import { withAttachments } from './attach';
 import { connectMcp, type McpStatus } from './mcp';
 
@@ -84,7 +85,7 @@ export function App(opts: TuiOptions) {
   const trusted = useRef(new Set<string>());
   const [autoApprove, setAutoApprove] = useState(opts.autoApprove);
   // Rules are re-read each turn, so edits to .zer0/settings.json apply at once.
-  const agentSession = (): Session => ({ messages: saved.messages, model: saved.model, trusted: trusted.current, autoApprove, usage: saved.usage, rules: loadRules(cwd) });
+  const agentSession = (): Session => ({ messages: saved.messages, model: saved.model, trusted: trusted.current, autoApprove, usage: saved.usage, rules: loadRules(cwd), hooks: { ...loadHooks(), cwd } });
   const add = (e: Entry) => {
     saved.entries.push(e);
     refresh();
@@ -226,6 +227,7 @@ export function App(opts: TuiOptions) {
           if (!thinkingSince) thinkingSince = Date.now();
         },
         status: (s) => setBusy({ since: Date.now(), label: `${s}…` }),
+        notice: (s) => say(s),
         toolStart: (name, description) => {
           doneThinking();
           flushLive();

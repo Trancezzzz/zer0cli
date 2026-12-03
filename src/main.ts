@@ -8,6 +8,7 @@ import { serveLocalWorker } from './local-worker';
 import { listSessions } from './sessions';
 import { connectMcp } from './mcp';
 import { loadRules } from './permissions';
+import { loadHooks } from './hooks';
 import { createTools } from './tools';
 
 /** Stamped in by build.mjs from package.json. */
@@ -105,6 +106,7 @@ async function runOnce(providers: Provider[], session: Session, cwd: string, tas
   const io: AgentIO = {
     text: write,
     reasoning: (t) => write(dim(t)),
+    notice: (s) => process.stderr.write(`${s}\n`),
     toolStart: (_n, d) => write(`${lineStart ? '' : '\n'}${cyan('●')} ${d}`),
     toolEnd: (_n, r) => write(`${r.isError ? red(` ✗ ${r.content.split('\n')[0]!.slice(0, 160)}`) : dim(r.summary ? `  ${r.summary}` : '')}\n`),
     async approve(_n, d): Promise<Approval> {
@@ -185,7 +187,7 @@ async function main() {
       process.exitCode = 1;
       return;
     }
-    const session: Session = { messages: last?.messages ?? [{ role: 'system', content: systemPrompt(args.cwd) }], model, trusted: new Set(), autoApprove: args.yes, usage: { input: 0, output: 0 }, rules: loadRules(args.cwd) };
+    const session: Session = { messages: last?.messages ?? [{ role: 'system', content: systemPrompt(args.cwd) }], model, trusted: new Set(), autoApprove: args.yes, usage: { input: 0, output: 0 }, rules: loadRules(args.cwd), hooks: { ...loadHooks(), cwd: args.cwd } };
     return runOnce(providers, session, args.cwd, withAttachments([args.prompt, piped].filter(Boolean).join('\n\n'), args.cwd));
   }
 

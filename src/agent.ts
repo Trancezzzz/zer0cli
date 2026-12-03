@@ -5,6 +5,7 @@ import { chat, type Message, type Part } from './api';
 import { contextBudget, fitContext } from './context';
 import { runLocal } from './local-worker';
 import { ruleFor, type Rules } from './permissions';
+import { runHooks, type Hooks } from './hooks';
 import { route, type Provider } from './config';
 import { READ_ONLY, shell, type Tool, type ToolResult } from './tools';
 
@@ -44,6 +45,8 @@ export interface AgentIO {
   reasoning?: (t: string) => void;
   /** Progress worth showing, e.g. "Loading Qwen 3.5 4B". */
   status?: (s: string) => void;
+  /** Something to tell the user outside the reply, e.g. a hook that failed. */
+  notice?: (s: string) => void;
   /** A tool is about to run (after approval). */
   toolStart: (name: string, description: string) => void;
   toolEnd: (name: string, result: ToolResult) => void;
@@ -60,10 +63,22 @@ export interface Session {
   usage: { input: number; output: number };
   /** Permission rules (.zer0/settings.json): always allow / never allow specific calls. */
   rules?: Rules;
+  /** Your hooks (settings.json), run in `cwd`. */
+  hooks?: Hooks & { cwd: string };
 }
 
 /** One user request: model → tools → model … until it answers without tools (or hits the step limit). */
 export async function runTurn(providers: Provider[], session: Session, baseTools: Tool[], input: string | Part[], io: AgentIO, signal: AbortSignal, maxSteps = 60, depth = 0): Promise<void> {
+  await turn(providers, session, baseTools, input, io, signal, maxSteps, depth);
+  // "stop" hooks: once per finished top-level turn (not for sub-agents, not when interrupted).
+  const h = session.hooks;
+  if (depth === 0 && h?.stop.length && !signal.aborted) {
+    const failed = await runHooks(h.stop, h.cwd, signal);
+    if (failed) io.notice?.(failed);
+  }
+}
+
+async function turn(providers: Provider[], session: Session, baseTools: Tool[], input: string | Part[], io: AgentIO, signal: AbortSignal, maxSteps: number, depth: number): Promise<void> {
   const target = route(providers, session.model);
   if (!target) throw new Error(`No connected provider for "${session.model}". Pick a model (/models) or connect a provider (/connect).`);
   session.messages.push({ role: 'user', content: input });
@@ -125,6 +140,12 @@ export async function runTurn(providers: Provider[], session: Session, baseTools
           io.toolStart(name, description);
           try {
             result = await tool.run(args, signal);
+            // afterEdit hooks (formatters, linters): failures go back to the model to fix.
+            const h = session.hooks;
+            if (h?.afterEdit.length && !result.isError && (name === 'edit_file' || name === 'write_file') && typeof args['path'] === 'string') {
+              const failed = await runHooks(h.afterEdit, h.cwd, signal, args['path']);
+              if (failed) result = { ...result, content: `${result.content}\n\n${failed}` };
+            }
           } catch (err) {
             result = { content: err instanceof Error ? err.message : String(err), isError: true };
           }

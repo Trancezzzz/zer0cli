@@ -78,6 +78,21 @@ in the settings folder below (just you), and run it as `/<name>`. Text after the
 `$ARGUMENTS` in the file, or is added at the end. A front matter `description:` line becomes the
 hint in the command list. Files in `.claude/commands` are picked up too.
 
+## Hooks
+
+Commands zer0 runs for you, set in `settings.json` in the settings folder below:
+
+```json
+{ "hooks": {
+    "afterEdit": ["npx prettier --write $FILE", "npx eslint $FILE"],
+    "stop": ["powershell -c [console]::beep()"] } }
+```
+
+`afterEdit` runs after zer0 edits or writes a file (`$FILE` is that file). If a hook fails, its output
+is added to the tool result, so zer0 sees lint errors and fixes them. `stop` runs when zer0 finishes a
+turn. Each hook has a minute. Hooks are only read from your own settings, never from a project's
+`.zer0/settings.json`, so a cloned repository can't run commands on your machine.
+
 ## MCP servers and sub-agents
 
 MCP servers add tools. List them in `.mcp.json` in the project, under `mcpServers` in
