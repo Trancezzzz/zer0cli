@@ -4,6 +4,7 @@ import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import type { ToolSpec } from './api';
 import { applyEdit } from './edit-match';
+import { webFetchTool, webSearchTool } from './web';
 
 /** none: runs freely (reads inside the project); change: edits files, runs commands or goes online, so it asks. */
 export type Risk = 'none' | 'change';
@@ -160,26 +161,8 @@ export function runShell(command: string, cwd: string, signal: AbortSignal, time
   });
 }
 
-/** A web page as readable text: scripts, styles and tags removed, common entities decoded. */
-export function htmlToText(html: string): string {
-  return html
-    .replace(/<(script|style|noscript|svg|head)[\s\S]*?<\/\1>/gi, '')
-    .replace(/<(br|\/p|\/div|\/li|\/h[1-6]|\/tr|\/section|\/article)\b[^>]*>/gi, '\n')
-    .replace(/<li\b[^>]*>/gi, '\n- ')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'")
-    .replace(/[ \t]+/g, ' ')
-    .replace(/\n\s*\n\s*\n+/g, '\n\n')
-    .trim();
-}
-
 /** Tools that never change anything (Plan mode). */
-export const READ_ONLY = new Set(['read_file', 'list_files', 'search', 'todo_write', 'fetch_url', 'skill']);
+export const READ_ONLY = new Set(['read_file', 'list_files', 'search', 'todo_write', 'web_search', 'web_fetch', 'skill']);
 
 export function createTools(root: string): Tool[] {
   const abs = (p: unknown) => resolve(root, String(p ?? '.'));
@@ -417,28 +400,5 @@ export function createTools(root: string): Tool[] {
     },
   };
 
-  const fetchTool: Tool = {
-    spec: {
-      type: 'function',
-      function: {
-        name: 'fetch_url',
-        description: 'Read a web page (documentation, an issue, an API reference) as plain text. http(s) only.',
-        parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
-      },
-    },
-    risk: () => 'change', // it goes online: ask first
-    describe: (a) => `fetch ${String(a['url'])}`,
-    async run(a, signal) {
-      const url = String(a['url'] ?? '');
-      if (!/^https?:\/\//i.test(url)) return { content: 'Only http(s) URLs can be fetched.', isError: true };
-      const res = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]), headers: { 'user-agent': 'zer0 (coding agent)' } });
-      const type = res.headers.get('content-type') ?? '';
-      const body = await res.text();
-      const text = /html/i.test(type) ? htmlToText(body) : body;
-      if (!res.ok) return { content: `HTTP ${res.status} from ${url}\n${clip(text, 2000)}`, isError: true, summary: `HTTP ${res.status}` };
-      return { content: clip(text), summary: `${Math.round(text.length / 1000)}k characters` };
-    },
-  };
-
-  return [readFileTool, listFilesTool, searchTool, editFileTool, writeFileTool, runTool, todoTool, fetchTool];
+  return [readFileTool, listFilesTool, searchTool, editFileTool, writeFileTool, runTool, todoTool, webSearchTool(), webFetchTool()];
 }

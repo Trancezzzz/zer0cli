@@ -160,6 +160,21 @@ describe.runIf(OUT)('design snapshots', () => {
     await t.type('\r', 300);
     save('10-skills');
     app.unmount();
+    // Full screen: the same conversation drawn inside zer0, prompt pinned at the bottom.
+    const f = terminal();
+    const full = render(<App providers={providers} tools={createTools(cwd)} cwd={cwd} version="0.3.0" model="anthropic/claude-sonnet-5-5" autoApprove={false} project="AGENTS.md" fullscreen />, {
+      stdout: f.stdout as unknown as NodeJS.WriteStream,
+      stdin: f.stdin as unknown as NodeJS.ReadStream,
+      debug: true,
+      exitOnCtrlC: false,
+      patchConsole: false,
+    });
+    await f.until('coding agent');
+    await f.type('explain what changed', 60);
+    await f.type('\r', 400);
+    await f.until('npm test');
+    writeFileSync(join(OUT!, '11-fullscreen.html'), ansiToHtml(f.frame()));
+    full.unmount();
     server.close();
   }, 30_000);
 });

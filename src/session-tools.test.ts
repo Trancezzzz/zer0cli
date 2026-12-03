@@ -34,7 +34,8 @@ describe('permission choices', () => {
     expect(suggestRule('run_command', { command: 'npm test -- --watch' })).toBe('run_command(npm test*)');
     expect(suggestRule('edit_file', { path: 'src\\app\\main.ts' })).toBe('edit_file(src/app/**)');
     expect(suggestRule('write_file', { path: 'README.md' })).toBe('write_file(README.md)');
-    expect(suggestRule('fetch_url', { url: 'https://x' })).toBe('fetch_url');
+    expect(suggestRule('web_fetch', { url: 'https://Docs.Python.org/3/x?y' })).toBe('web_fetch(https://docs.python.org/*)');
+    expect(suggestRule('web_search', { query: 'x' })).toBe('web_search');
   });
 
   it('saves, lists and removes rules, keeping other settings', () => {

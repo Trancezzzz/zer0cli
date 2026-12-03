@@ -14,6 +14,8 @@ export interface Args {
   /** true: open the session picker; a string: find that session. */
   resume?: string | true;
   dangerous: boolean;
+  /** --fullscreen / --inline for this run (otherwise the saved choice, full screen by default). */
+  screen?: 'full' | 'inline';
 }
 
 export function parseArgs(argv: string[]): Args {
@@ -31,6 +33,8 @@ export function parseArgs(argv: string[]): Args {
     else if (x === '-c' || x === '--continue') a.continue = true;
     else if (x === '-r' || x === '--resume') a.resume = argv[i + 1] && !argv[i + 1]!.startsWith('-') ? argv[++i]! : true;
     else if (x === '--dangerously-skip-permissions') a.yes = a.dangerous = true;
+    else if (x === '--fullscreen') a.screen = 'full';
+    else if (x === '--inline') a.screen = 'inline';
     else rest.push(x);
   }
   a.prompt = rest.join(' ').trim();

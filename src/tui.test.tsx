@@ -167,6 +167,65 @@ describe('TUI', () => {
     }
   }, 20_000);
 
+  it('full screen: fills the window with the prompt pinned at the bottom, and scrolls with pgup/pgdn', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'zer0-tui-'));
+    const providers = await fakeModel();
+    const t = terminal(24);
+    const app = render(<App providers={providers} tools={createTools(cwd)} cwd={cwd} version="9.9.9" model="demo/fast" autoApprove={true} project={null} fullscreen />, {
+      stdout: t.stdout as unknown as NodeJS.WriteStream,
+      stdin: t.stdin as unknown as NodeJS.ReadStream,
+      debug: true,
+      exitOnCtrlC: false,
+      patchConsole: false,
+    });
+    const first = (await t.until('a coding agent in your terminal')).split('\n');
+    expect(first).toHaveLength(23); // the window, one line short so the terminal never scrolls
+    expect(first.at(-3)).toContain('Try "find and fix'); // the prompt is pinned at the bottom
+    expect(first.at(-1)).toContain('demo/fast · build'); // the status bar is the last line
+    // Fill the conversation past the window, then scroll back up to the start.
+    for (let i = 0; i < 3; i++) {
+      await t.until('Try "find and fix'); // idle: the prompt shows its hint again
+      await t.type(`message ${i}`);
+      await t.type('\r');
+      await t.until(new RegExp(`message ${i}[\\s\\S]*now says hi[\\s\\S]*Try "find and fix`));
+    }
+    expect(t.screen()).not.toContain('a coding agent in your terminal'); // scrolled off the top
+    for (let i = 0; i < 6; i++) await t.type('\x1b[5~'); // page up
+    await t.until('a coding agent in your terminal');
+    expect(t.screen()).toMatch(/↓ \d+ more lines below/);
+    for (let i = 0; i < 6; i++) await t.type('\x1b[6~'); // page down
+    await t.until(/message 2[\s\S]*now says hi/);
+    expect(t.screen()).not.toMatch(/more lines below/);
+    expect(t.screen().split('\n')).toHaveLength(23);
+    app.unmount();
+  }, 30_000);
+
+  it('ctrl+c clears typed text first, then quits leaving no prompt box behind', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'zer0-tui-'));
+    const t = terminal();
+    const app = render(<App providers={[]} tools={createTools(cwd)} cwd={cwd} version="9.9.9" model="demo/fast" autoApprove={false} project={null} />, {
+      stdout: t.stdout as unknown as NodeJS.WriteStream,
+      stdin: t.stdin as unknown as NodeJS.ReadStream,
+      debug: true,
+      exitOnCtrlC: false,
+      patchConsole: false,
+    });
+    await t.until('a coding agent in your terminal');
+    await t.type('half a thought');
+    await t.until('> half a thought');
+    await t.type('\x03');
+    await t.until('Try "find and fix'); // cleared, not quitting
+    expect(t.screen()).not.toContain('Press ctrl+c again');
+    await t.type('\x03');
+    await t.until('Press ctrl+c again to quit');
+    await t.type('\x03');
+    await app.waitUntilExit();
+    // The last frame redraws nothing under the conversation (already printed, it stays in the scrollback).
+    const last = t.screen();
+    expect(last).not.toContain('Try "find and fix'); // the prompt box is gone
+    expect(last).not.toContain('Press ctrl+c again');
+  }, 20_000);
+
   it('saves the session when quitting with ctrl+c twice, for the "resume with" hint', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'zer0-tui-'));
     const providers = await fakeModel();

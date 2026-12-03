@@ -1,6 +1,6 @@
 {
   "name": "@zer0bot/cli",
-  "version": "0.16.1",
+  "version": "0.17.0",
   "description": "zer0: a coding agent in your terminal, using any model connected in zer0bot",
   "type": "module",
   "bin": {
@@ -21,6 +21,7 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/node": "^24.0.0",
     "@types/react": "^19.3.3",
+    "@zer0bot/tools": "workspace:*",
     "esbuild": "^0.28.2",
     "ink": "^8.0.0",
     "node-llama-cpp": "3.22.4",

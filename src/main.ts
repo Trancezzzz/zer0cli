@@ -45,6 +45,8 @@ Options:
       --status       show connected providers
   -c, --continue     continue the last session in this folder
   -r, --resume [id]  pick a session to resume, or resume one by id or title words
+      --inline       print into the terminal like Claude Code (scrollback stays after quitting)
+      --fullscreen   fill the window like opencode (the default; change it with /fullscreen)
   -v, --version      print the version
   -h, --help         show this help
 
@@ -206,7 +208,7 @@ async function main() {
     return;
   }
   const { startTui } = await import('./tui');
-  await startTui({ providers, tools: createTools(args.cwd), cwd: args.cwd, version, model, autoApprove: args.yes, project: projectInstructions(args.cwd)?.file ?? null, resume: last, pickSession: args.resume === true, dangerous: args.dangerous });
+  await startTui({ providers, tools: createTools(args.cwd), cwd: args.cwd, version, model, autoApprove: args.yes, project: projectInstructions(args.cwd)?.file ?? null, resume: last, pickSession: args.resume === true, dangerous: args.dangerous, fullscreen: args.screen ? args.screen === 'full' : loadState().fullscreen !== false });
 }
 
 void main();

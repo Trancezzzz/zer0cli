@@ -5,7 +5,7 @@ import { configDir } from './config';
 /**
  * Permission rules, like Claude Code's: `.zer0/settings.json` in the project (shared with the team)
  * and `settings.json` in zer0's settings folder (yours). A rule is a tool name, optionally with a
- * pattern for its main argument: "edit_file(src/**)", "run_command(npm test*)", "fetch_url(https://docs.*)".
+ * pattern for its main argument: "edit_file(src/**)", "run_command(npm test*)", "web_fetch(https://docs.*)".
  * deny always wins; allow skips the question.
  */
 export interface Rules {
@@ -28,14 +28,17 @@ export function loadRules(cwd: string, dir = configDir()): Rules {
 }
 
 /** The argument a rule's pattern is matched against. */
-const MAIN_ARG: Record<string, string> = { read_file: 'path', write_file: 'path', edit_file: 'path', list_files: 'path', search: 'pattern', run_command: 'command', fetch_url: 'url' };
+const MAIN_ARG: Record<string, string> = { read_file: 'path', write_file: 'path', edit_file: 'path', list_files: 'path', search: 'pattern', run_command: 'command', web_fetch: 'url', web_search: 'query' };
 
 /** Pattern with * as "anything" (also across / and spaces); ** works too. */
 const toRegex = (pattern: string) => new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\?]/g, '\\$&').replace(/\*+/g, '.*')}$`, 'i');
 
+/** Rules written for a tool's old name still apply. */
+const RENAMED: Record<string, string> = { fetch_url: 'web_fetch' };
+
 function matches(rule: string, tool: string, args: Record<string, unknown>): boolean {
   const m = /^([\w-]+)(?:\((.*)\))?$/.exec(rule.trim());
-  if (!m || m[1] !== tool) return false;
+  if (!m || (RENAMED[m[1]!] ?? m[1]) !== tool) return false;
   if (m[2] === undefined) return true;
   const value = String(args[MAIN_ARG[tool] ?? ''] ?? '').replace(/\\/g, '/').replace(/^\.\//, '').trim();
   return toRegex(m[2].replace(/\\/g, '/').trim()).test(value);
@@ -56,6 +59,10 @@ export function suggestRule(tool: string, args: Record<string, unknown>): string
   if (tool === 'run_command') {
     const words = String(args['command'] ?? '').trim().split(/\s+/).slice(0, 2).join(' ');
     return words ? `run_command(${words}*)` : tool;
+  }
+  if (tool === 'web_fetch') {
+    const m = /^https?:\/\/([^/?#]+)/i.exec(String(args['url'] ?? ''));
+    return m ? `web_fetch(https://${m[1]!.toLowerCase()}/*)` : tool; // that site, like Claude Code's per-domain rules
   }
   if (tool === 'edit_file' || tool === 'write_file') {
     const path = String(args['path'] ?? '').replace(/\\/g, '/');

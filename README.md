@@ -70,8 +70,7 @@ Commands: `/init` (write ZER0.md), `/review` (review uncommitted changes), `/com
 
 `read_file`, `list_files`, `search` (respects .gitignore; uses ripgrep when installed) and
 `todo_write` run freely inside the project. `edit_file`, `write_file`, `run_command` (Git Bash or
-PowerShell on Windows), `fetch_url` and anything outside the folder ask first: yes, always (this
-session) or no. Every file change can be undone (`ctrl+x u`). Commands get no keyboard input, so a
+PowerShell on Windows), `web_search`, `web_fetch` and anything outside the folder ask first. Every file change can be undone (`ctrl+x u`). Commands get no keyboard input, so a
 prompt fails at once instead of hanging.
 
 Long sessions are trimmed to fit the model's context automatically (old tool output first); `/compact`
@@ -90,6 +89,30 @@ project, shared with your team) or `settings.json` in the settings folder below 
 
 A rule is a tool name, optionally with a pattern for its main argument (path, command or URL; `*`
 matches anything). Deny always wins.
+
+## The web
+
+Every model, local ones included, can use the internet with two tools shaped like Claude Code's:
+
+- `web_search` finds pages: titles, links and snippets, optionally only from some sites
+  (`allowed_domains`) or never from others (`blocked_domains`).
+- `web_fetch` reads one page as clean text. Given what it's looking for (`prompt`), it returns only the
+  parts of a long page about that, so a whole docs page fits even a small local model's memory.
+  http is upgraded to https; private and local network addresses are refused (use `curl` for those).
+
+Search works without a key (DuckDuckGo answers and Wikipedia, through their official APIs), which is
+fine for facts but thin for code. For real web results, any of these is used first when present:
+zer0bot's own private search engine (when the app is running it), a SearXNG you run
+(`ZER0_SEARXNG_URL`), or a Brave Search / Tavily key (`BRAVE_API_KEY`, `TAVILY_API_KEY`, or in
+`settings.json`: `{ "search": { "searxng": "http://…", "braveKey": "…", "tavilyKey": "…" } }`).
+Approving with "always allow in this project" saves a per-site rule like `web_fetch(https://docs.python.org/*)`.
+
+## Full screen or inline
+
+zer0 fills the terminal window by default, like opencode: the conversation above, the prompt pinned at
+the bottom, PgUp/PgDn to scroll, and your terminal back exactly as it was when you quit. `zer0 --inline`
+prints into the terminal instead, like Claude Code, so the conversation stays in your scrollback.
+`/fullscreen` switches the default.
 
 ## Your own commands
 

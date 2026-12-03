@@ -17,7 +17,7 @@ describe('permission rules', () => {
     expect(ruleFor(rules, 'edit_file', { path: 'src\\app\\main.ts' })).toBe('allow'); // Windows paths too
     expect(ruleFor(rules, 'edit_file', { path: './.env.local' })).toBe('deny');
     expect(ruleFor(rules, 'read_file', { path: 'secrets/key.pem' })).toBe('deny');
-    expect(ruleFor(rules, 'fetch_url', { url: 'https://docs.python.org/3/' })).toBe('allow');
+    expect(ruleFor(rules, 'web_fetch', { url: 'https://docs.python.org/3/' })).toBe('allow'); // rules for the old fetch_url name still apply
   });
 
   it('lets deny win over allow, and a bare tool name match every call', () => {

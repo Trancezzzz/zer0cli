@@ -8,7 +8,7 @@ import { runTurn, type AgentIO, type Session } from './agent';
 import { explainHttp, sseEvents, unreachable } from './api';
 import { loadKeys, loadProviders, route, saveKey } from './config';
 import { localModels, toHistory } from './llama';
-import { createTools, globToRegex, htmlToText } from './tools';
+import { createTools, globToRegex } from './tools';
 
 const project = () => mkdtempSync(join(tmpdir(), 'zer0-cli-'));
 const signal = () => new AbortController().signal;
@@ -186,11 +186,10 @@ describe('tool upgrades', () => {
     expect((await tool(root, 'search').run({ pattern: 'needle' }, signal())).content).toBe('app.ts:1: const needle = 1;');
   });
 
-  it('keeps a checklist and turns web pages into text', async () => {
+  it('keeps a checklist', async () => {
     const r = await tool(project(), 'todo_write').run({ todos: [{ content: 'Read', status: 'done' }, { content: 'Fix', status: 'in_progress' }, { content: '', status: 'pending' }] }, signal());
     expect(r.todos).toEqual([{ content: 'Read', status: 'done' }, { content: 'Fix', status: 'in_progress' }]);
     expect(r.summary).toBe('1/2 done');
-    expect(htmlToText('<html><head><title>x</title></head><body><script>bad()</script><h1>Docs</h1><p>Use &lt;b&gt; &amp; more</p><ul><li>one</li></ul></body></html>')).toBe('Docs\nUse <b> & more\n\n- one');
   });
 
   it('runs commands with a real shell, keeping CRLF files intact when rewriting', async () => {
@@ -277,7 +276,7 @@ describe('sub-agents', () => {
 
     const helperReq = requests.find((r) => r.messages[0]!.content!.includes('research helper'))!;
     expect(helperReq.messages.map((m) => m.role)).toEqual(['system', 'user']); // fresh context
-    expect(helperReq.tools!.map((t) => t.function.name).sort()).toEqual(['fetch_url', 'list_files', 'read_file', 'search']); // read-only, no nested task
+    expect(helperReq.tools!.map((t) => t.function.name).sort()).toEqual(['list_files', 'read_file', 'search', 'web_fetch', 'web_search']); // read-only, no nested task
     expect(requests[0]!.tools!.some((t) => t.function.name === 'task')).toBe(true);
     expect(session.messages.find((m) => m.role === 'tool')).toMatchObject({ content: 'Auth lives in src/auth.ts:12.' });
     expect(summaries[0]).toMatch(/^0 steps · Auth lives in src\/auth\.ts:12\.$/);

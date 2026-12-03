@@ -100,6 +100,8 @@ export interface State {
   /** Recently used models, newest first (shown first in the model picker). */
   recent?: string[];
   serverUrl?: string;
+  /** zer0's screen: full (fills the window, like opencode) or inline (prints into the terminal, like Claude Code). */
+  fullscreen?: boolean;
   /** Names switched off in /mcp, /skills and /plugins (they stay configured). */
   mcpDisabled?: string[];
   skillsDisabled?: string[];

@@ -1,7 +1,7 @@
 import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
-import { Box, render, Static, Text, useApp, useInput, usePaste, useStdout } from 'ink';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Box, measureElement, render, Static, Text, useApp, useInput, usePaste, useStdout, type DOMElement } from 'ink';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { listAllModels, listModels } from './api';
 import { compact, runTurn, systemPrompt, type Approval, type Session } from './agent';
 import { loadProviders, loadState, PRESETS, presetConnection, route, saveKey, saveState, type Provider } from './config';
@@ -56,6 +56,8 @@ export interface TuiOptions {
   dangerous?: boolean;
   /** Told about the session each time it's saved (for the "resume with" hint on quit). */
   onSession?: (s: SavedSession) => void;
+  /** Fill the window (like opencode) instead of printing into the terminal (like Claude Code). */
+  fullscreen?: boolean;
   /** null: nothing chosen yet, so the app opens the model (or connect) dialog first. */
   model: string | null;
   autoApprove: boolean;
@@ -135,6 +137,14 @@ export function App(opts: TuiOptions) {
   const [leader, setLeader] = useState(false);
   const lastCtrlC = useRef(0);
   const [flash, setFlash] = useState<string | null>(null);
+  // Quitting: the prompt and status bar are cleared first, then zer0 exits (only the conversation stays).
+  const [quitting, setQuitting] = useState(false);
+  useEffect(() => {
+    if (!quitting) return;
+    persist();
+    exit();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, after the cleared frame is drawn
+  }, [quitting]);
   const [files, setFiles] = useState<string[]>([]);
   // Plugins and skills: reloaded when switched on or off (pluginTick / skillTick).
   const [pluginTick, setPluginTick] = useState(0);
@@ -223,6 +233,7 @@ export function App(opts: TuiOptions) {
     const message = withAttachments([...notes.current, text].join('\n\n'), cwd, saved.agent === 'plan' ? PLAN_NOTE : '');
     notes.current = [];
     // A checkpoint: where this turn starts, and every file it changes (for /rewind).
+    setScroll(0);
     const turn = { messages: saved.messages.length, prompt: text, changes: [] as { path: string; before: string | null }[] };
     turns.current.push(turn);
     if (turns.current.length > MAX_TURNS) turns.current.splice(0, turns.current.length - MAX_TURNS);
@@ -616,6 +627,15 @@ export function App(opts: TuiOptions) {
     },
     { name: '/permissions', hint: 'rules that always allow or block actions', run: () => openPermissions() },
     {
+      name: '/fullscreen',
+      hint: 'fill the window (like opencode) or print inline (like Claude Code)',
+      run: () => {
+        const on = loadState().fullscreen === false;
+        saveState({ fullscreen: on });
+        say(`${on ? 'Full screen' : 'Inline'} from the next start (zer0 --${on ? 'inline' : 'fullscreen'} for one run)`);
+      },
+    },
+    {
       name: '/init',
       hint: 'write ZER0.md describing this project',
       run: () =>
@@ -646,10 +666,7 @@ export function App(opts: TuiOptions) {
     {
       name: '/exit',
       hint: 'quit',
-      run: () => {
-        persist();
-        exit();
-      },
+      run: () => setQuitting(true),
     },
   ];
   // Your own commands (.zer0/commands/*.md, plugins…); built-in names win.
@@ -701,7 +718,7 @@ export function App(opts: TuiOptions) {
       items: [],
       input: {
         label: 'allow|block  rule',
-        note: 'e.g.  allow run_command(npm test*)    block edit_file(.env*)    allow fetch_url(https://docs.*)\nSaved in this project (.zer0/settings.json).',
+        note: 'e.g.  allow run_command(npm test*)    block edit_file(.env*)    allow web_fetch(https://docs.*)\nSaved in this project (.zer0/settings.json).',
         error,
         submit: (text) => {
           const m = /^(allow|block|deny)\s+([\w-]+(?:\(.*\))?)\s*$/i.exec(text.trim());
@@ -885,13 +902,25 @@ export function App(opts: TuiOptions) {
 
   // --- keys ------------------------------------------------------------------------------------
   useInput((input, key) => {
-    // Ctrl+C: stop, or quit when pressed twice.
+    if (opts.fullscreen && !dialog && (key.pageUp || key.pageDown)) {
+      const page = Math.max(3, rows - 10);
+      return setScroll((s) => (key.pageUp ? s + page : Math.max(0, s - page)));
+    }
+    // Ctrl+C, like Claude Code: close a panel, stop zer0, clear what you typed; on an empty prompt,
+    // press it twice to quit.
     if (key.ctrl && input === 'c') {
-      if (abort.current) return void abort.current.abort();
-      if (Date.now() - lastCtrlC.current < 1500) {
-        persist();
-        return exit();
+      if (dialog) return setDialog(null);
+      if (approval) {
+        approval.resolve('no');
+        setApproval(null);
       }
+      if (abort.current) return void abort.current.abort();
+      if (approval) return;
+      if (value) {
+        lastCtrlC.current = 0;
+        return setInput('');
+      }
+      if (Date.now() - lastCtrlC.current < 1500) return setQuitting(true);
       lastCtrlC.current = Date.now();
       return say('Press ctrl+c again to quit');
     }
@@ -1021,32 +1050,71 @@ export function App(opts: TuiOptions) {
   // printed once (Ink <Static>) and stay in the scrollback, so the mouse wheel, selecting and copying
   // all work and nothing flickers. Only the small live area at the bottom is redrawn.
   const width = Math.max(40, cols - 2);
+  const [scroll, setScroll] = useState(0);
+  const lineCache = useRef(new WeakMap<Entry, { width: number; lines: string[] }>());
+  // Full screen: how tall the bottom (prompt, panels, status) is, measured after each layout, so the
+  // conversation gets exactly the lines above it (flex layout would cut overflowing text at the bottom).
+  const bottomRef = useRef<DOMElement>(null);
+  const [bottomH, setBottomH] = useState(6);
+  // Measured after every layout on purpose; it only sets state when the height changes, so it settles.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useLayoutEffect(() => {
+    if (!opts.fullscreen || !bottomRef.current) return;
+    const h = measureElement(bottomRef.current).height;
+    if (h !== bottomH) setBottomH(h);
+  });
   const printed = useRef<{ session: SavedSession | null; count: number; log: { key: string; text: string }[]; items: { key: string; text: string }[]; freed: number; printedUpTo: number }>({ session: null, count: 0, log: [], items: [], freed: 0, printedUpTo: 0 });
   const p = printed.current;
-  if (p.session !== saved || saved.entries.length < p.count) {
+  const full = !!opts.fullscreen;
+  if (!full && (p.session !== saved || saved.entries.length < p.count)) {
     // First paint, another session opened, a new one started, or /clear.
     const head = p.session === null ? welcomeLines(version, saved.model, cwd, opts.project, width).join('\n') : style.gray(`\n${'─'.repeat(3)} ${saved.entries.length ? `resumed: ${saved.title}` : 'new session'} ${'─'.repeat(3)}`);
     p.log.push({ key: `${p.log.length}`, text: head });
     p.session = saved;
     p.count = 0;
   }
-  if (saved.entries.length > p.count) {
-    for (const e of saved.entries.slice(p.count)) p.log.push({ key: `${p.log.length}`, text: entryLines(e, width).join('\n') });
-    p.count = saved.entries.length;
+  if (!full) {
+    if (saved.entries.length > p.count) {
+      for (const e of saved.entries.slice(p.count)) p.log.push({ key: `${p.log.length}`, text: entryLines(e, width).join('\n') });
+      p.count = saved.entries.length;
+    }
+    // Ink prints <Static> items once and never reads them again, so earlier items drop their text (long
+    // sessions would otherwise keep every printed line twice). Items added in this render keep theirs.
+    for (let i = p.freed; i < p.printedUpTo; i++) p.log[i]!.text = '';
+    p.freed = p.printedUpTo;
+    p.printedUpTo = p.log.length;
+    // A new array only when items were added (Static notices new items by the array changing), not on
+    // every spinner tick or streamed chunk.
+    if (p.items.length !== p.log.length) p.items = [...p.log];
   }
-  // Ink prints <Static> items once and never reads them again, so earlier items drop their text (long
-  // sessions would otherwise keep every printed line twice). Items added in this render keep theirs.
-  for (let i = p.freed; i < p.printedUpTo; i++) p.log[i]!.text = '';
-  p.freed = p.printedUpTo;
-  p.printedUpTo = p.log.length;
-  // A new array only when items were added (Static notices new items by the array changing), not on
-  // every spinner tick or streamed chunk.
-  if (p.items.length !== p.log.length) p.items = [...p.log];
 
   // The live area must stay shorter than the window, or the terminal scrolls mid-redraw and duplicates lines.
   const room = Math.max(4, rows - 9 - (suggestions.length ? Math.min(8, suggestions.length) + 2 : 0));
   const liveLines = live ? markdownLines(live, width - 2).map((l, i) => (i === 0 ? `${style.text('●')} ${l}` : `  ${l}`)) : [];
-  const liveShown = liveLines.length > room ? [style.gray(`  … ${liveLines.length - room} lines above (shown in full when done)`), ...liveLines.slice(-room)] : liveLines;
+  const liveShown = full ? [] : liveLines.length > room ? [style.gray(`  … ${liveLines.length - room} lines above (shown in full when done)`), ...liveLines.slice(-room)] : liveLines;
+
+  // Full screen: the conversation is drawn here, newest at the bottom, above the prompt. Only the lines
+  // that can show (plus how far you've scrolled up) are built; each entry's lines are kept per width.
+  let view: string[] = [];
+  let below = 0;
+  if (full) {
+    const linesOf = (e: Entry) => {
+      const c = lineCache.current.get(e);
+      if (c?.width === width) return c.lines;
+      const lines = entryLines(e, width);
+      lineCache.current.set(e, { width, lines });
+      return lines;
+    };
+    const need = rows + scroll + 4;
+    let tail: string[] = liveLines.length ? ['', ...liveLines] : [];
+    let i = saved.entries.length - 1;
+    for (; i >= 0 && tail.length < need; i--) tail = [...linesOf(saved.entries[i]!), ...tail];
+    if (i < 0 && tail.length < need) tail = [...welcomeLines(version, saved.model, cwd, opts.project, width), ...tail];
+    below = Math.min(scroll, Math.max(0, tail.length - 3));
+    view = below ? tail.slice(0, tail.length - below) : tail;
+    const fits = Math.max(1, rows - 1 - bottomH - (below > 0 ? 1 : 0));
+    if (view.length > fits) view = view.slice(-fits);
+  }
 
   const tokens = saved.usage.input + saved.usage.output;
   const badge = saved.agent === 'plan' ? style.yellow(style.bold('plan')) : style.violet(style.bold('build'));
@@ -1062,13 +1130,11 @@ export function App(opts: TuiOptions) {
           ? style.green('⏵⏵ auto-accept on (ctrl+x a)')
           : busy
             ? style.gray('esc to interrupt')
-            : style.gray('? for shortcuts');
+            : style.gray(opts.fullscreen ? 'pgup/pgdn scroll · ? for shortcuts' : '? for shortcuts');
   const statusRight = `${style.gray(saved.model || 'no model yet')}${tokens ? style.gray(` · ${tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : tokens} tokens`) : ''} ${style.gray('·')} ${badge}`;
 
-  return (
-    <>
-      <Static items={p.items}>{(item) => <Text key={item.key}>{item.text}</Text>}</Static>
-      <Box flexDirection="column" width={width + 2} paddingX={1}>
+  const bottom = (
+      <Box ref={bottomRef} flexDirection="column" width={width + 2} paddingX={1} flexShrink={0}>
         {!dialog && liveShown.length > 0 && (
           <Box flexDirection="column" marginTop={1}>
             {liveShown.map((l, i) => (
@@ -1108,6 +1174,23 @@ export function App(opts: TuiOptions) {
           </>
         )}
       </Box>
+  );
+
+  if (full)
+    // One line short of the window: a frame as tall as the window makes terminals scroll and Ink redraw everything.
+    return quitting ? null : (
+      <Box flexDirection="column" height={rows - 1} width={cols}>
+        <Box flexDirection="column" flexGrow={1} flexShrink={1} overflow="hidden" justifyContent="flex-start" paddingX={1}>
+          <Text>{view.join('\n')}</Text>
+        </Box>
+        {below > 0 && <Text>{style.ash(`   ↓ ${below} more lines below · pgdn`)}</Text>}
+        {bottom}
+      </Box>
+    );
+  return (
+    <>
+      <Static items={p.items}>{(item) => <Text key={item.key}>{item.text}</Text>}</Static>
+      {!quitting && bottom}
     </>
   );
 }
@@ -1299,8 +1382,19 @@ function DialogView({ dialog, filter, sel, rows: termRows, width }: { dialog: No
 /** Runs inline (like Claude Code): the conversation stays in your scrollback; after quitting, says how to resume. */
 export async function startTui(opts: TuiOptions): Promise<void> {
   const last: { session: SavedSession | null } = { session: null };
+  // Full screen: the terminal's alternate screen (like vim, less or opencode); quitting puts back exactly
+  // what was there before.
+  const restore = () => process.stdout.write('\x1b[?1049l');
+  if (opts.fullscreen) {
+    process.stdout.write('\x1b[?1049h\x1b[H');
+    process.once('exit', restore);
+  }
   const app = render(<App {...opts} onSession={(s) => (last.session = s)} />, { exitOnCtrlC: false });
   await app.waitUntilExit();
+  if (opts.fullscreen) {
+    process.off('exit', restore);
+    restore();
+  }
   const current = last.session;
   if (current?.entries.some((e) => e.kind === 'user')) {
     process.stdout.write(`\n${style.gray('Resume this session with:')}\n${style.lavender(`zer0 --resume ${current.id}`)}\n`);

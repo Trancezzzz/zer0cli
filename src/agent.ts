@@ -30,7 +30,7 @@ export function systemPrompt(root: string, now = new Date()): string {
     '- Use edit_file for changes to existing files (exact old_string from a fresh read); write_file only for new files or full rewrites.',
     '- Verify: run the build, tests or the program with run_command after changing code, and fix what fails.',
     '- For work with several steps, keep a checklist with todo_write: one item in_progress at a time, marked done as you finish.',
-    '- Use fetch_url to read documentation or a page the user links, rather than guessing an API.',
+    "- You have the internet: web_search finds pages (docs, error messages, versions, news, anything current or outside the project) and web_fetch reads one (say what you need in its prompt). Search instead of guessing or saying you can't browse; mention the links you used.",
     '- Carry the task through on your own across many steps. Ask the user only when a wrong guess would waste real effort.',
     '- Never print secrets, never run destructive commands (deleting data, force-pushing, rewriting history) unless the user asked for exactly that.',
     'How to answer: short and direct. Say what you changed and how you checked it, in a sentence. No em dashes. Use fenced code blocks only for code the user needs to see.',

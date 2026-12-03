@@ -152,7 +152,7 @@ export function markdownLines(text: string, width: number): string[] {
 }
 
 /** "edit_file" + "edit src/a.ts" → "Update" + "src/a.ts", the way Claude Code names steps. */
-const VERBS: Record<string, string> = { read_file: 'Read', write_file: 'Write', edit_file: 'Update', list_files: 'List', search: 'Search', run_command: 'Bash', fetch_url: 'Fetch', todo_write: 'Todos', task: 'Task' };
+const VERBS: Record<string, string> = { read_file: 'Read', write_file: 'Write', edit_file: 'Update', list_files: 'List', search: 'Search', run_command: 'Bash', web_fetch: 'Fetch', web_search: 'Web Search', todo_write: 'Todos', task: 'Task' };
 export function stepTitle(name: string | undefined, description: string): string {
   const target = description.replace(/^(read|write|edit|list|search|run:|fetch|task:)\s*/i, '').replace(/ \(\d+ lines\)$/, '');
   return name && VERBS[name] ? `${style.bold(VERBS[name])}${target ? `${style.gray('(')}${target}${style.gray(')')}` : ''}` : description;
