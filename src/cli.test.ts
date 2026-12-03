@@ -216,7 +216,7 @@ describe('tool upgrades', () => {
     expect(r.summary).toBe('1/2 done');
   });
 
-  it('runs dev servers in the background (like Claude Code), with output and stop tools', async () => {
+  it('runs dev servers in the background (like Claude Code), with a stop tool', async () => {
     const root = project();
     // A stand-in for `npm run dev`: prints its address, keeps running, prints more later.
     writeFileSync(join(root, 'server.js'), "console.log('  Local:   http://localhost:5173/'); setTimeout(() => console.log('page reload src/main.ts'), 2500); setInterval(() => {}, 1000);\n");
@@ -226,12 +226,8 @@ describe('tool upgrades', () => {
     expect(Date.now() - started).toBeLessThan(10_000);
     expect(r.summary).toMatch(/^running in the background \(id (\d+)\) · http:\/\/localhost:5173\//);
     const id = Number(/id (\d+)/.exec(r.summary!)![1]);
-    await new Promise((res) => setTimeout(res, 3500));
-    const more = await tool(root, 'bash_output').run({ id }, signal());
-    expect(more.content).toContain('still running');
-    expect(more.content).toContain('page reload src/main.ts');
     expect((await tool(root, 'kill_shell').run({ id }, signal())).summary).toBe('stopped');
-    expect((await tool(root, 'bash_output').run({ id }, signal())).isError).toBe(true); // gone
+    expect((await tool(root, 'kill_shell').run({ id }, signal())).isError).toBe(true); // already gone
     // A command that finishes on its own still runs normally.
     expect((await tool(root, 'run_command').run({ command: 'node -e "console.log(42)"' }, signal())).summary).toBe('42');
   }, 30_000);
@@ -348,7 +344,7 @@ describe('sub-agents', () => {
 
     const helperReq = requests.find((r) => r.messages[0]!.content!.includes('research helper'))!;
     expect(helperReq.messages.map((m) => m.role)).toEqual(['system', 'user']); // fresh context
-    expect(helperReq.tools!.map((t) => t.function.name).sort()).toEqual(['bash_output', 'list_files', 'read_file', 'search', 'web_fetch', 'web_search']); // read-only, no nested task
+    expect(helperReq.tools!.map((t) => t.function.name).sort()).toEqual(['list_files', 'read_file', 'search', 'web_fetch', 'web_search']); // read-only, no nested task
     expect(requests[0]!.tools!.some((t) => t.function.name === 'task')).toBe(true);
     expect(session.messages.find((m) => m.role === 'tool')).toMatchObject({ content: 'Auth lives in src/auth.ts:12.' });
     expect(summaries[0]).toMatch(/^0 steps · Auth lives in src\/auth\.ts:12\.$/);

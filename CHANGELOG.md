@@ -1,8 +1,11 @@
 # What's new in zer0
 
+## 0.21.2
+- Removed the `BashOutput` step: a background server's first output (with its address) is shown when it starts, the model checks it by requesting that address, and `kill_shell` stops it.
+
 ## 0.21.1
 - **Fixed: zer0 getting stuck on commands like `npm run dev`.** When a command timed out or you pressed esc, only the shell was stopped; the programs it started (npm, node, vite…) kept running and kept zer0 waiting forever. Now everything the command started is stopped.
-- **Servers and watchers run in the background, like Claude Code**: `npm run dev`, `vite`, `next dev`, `--watch` and similar start in the background; zer0 returns as soon as the server is up (with its address), and the model reads new output with `bash_output` and stops it with `kill_shell`. Background commands stop when zer0 quits. `run_in_background` lets the model choose for any command.
+- **Servers and watchers run in the background, like Claude Code**: `npm run dev`, `vite`, `next dev`, `--watch` and similar start in the background; zer0 returns as soon as the server is up (with its address), and the model stops it with `kill_shell`. Background commands stop when zer0 quits. `run_in_background` lets the model choose for any command.
 - zer0 finds Git Bash in more places (Git installed elsewhere, found through PATH) and never uses WSL's `bash.exe` by mistake.
 
 ## 0.21.0

@@ -242,7 +242,6 @@ interface Background {
   child: ChildProcess;
   command: string;
   out: string;
-  read: number;
   code: number | null | undefined;
 }
 const background = new Map<number, Background>();
@@ -258,7 +257,7 @@ const READY = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::\d+)
 export function runBackground(command: string, cwd: string, waitMs = 15_000): Promise<{ id: number; output: string; exited: boolean; code: number | null }> {
   const child = startShell(command, cwd);
   const id = nextBackground++;
-  const b: Background = { child, command, out: '', read: 0, code: undefined };
+  const b: Background = { child, command, out: '', code: undefined };
   background.set(id, b);
   const add = (d: Buffer) => {
     b.out = (b.out + d.toString()).slice(-50_000);
@@ -277,7 +276,6 @@ export function runBackground(command: string, cwd: string, waitMs = 15_000): Pr
         clearInterval(tick);
         // A ready line usually comes with a few more; give them a moment.
         setTimeout(() => {
-          b.read = b.out.length;
           done({ id, output: b.out, exited: b.code !== undefined, code: b.code ?? null });
         }, b.code === undefined && READY.test(b.out) ? 500 : 0);
       }
@@ -286,7 +284,7 @@ export function runBackground(command: string, cwd: string, waitMs = 15_000): Pr
 }
 
 /** Tools that never change anything (Plan mode). */
-export const READ_ONLY = new Set(['read_file', 'list_files', 'search', 'todo_write', 'web_search', 'web_fetch', 'skill', 'bash_output']);
+export const READ_ONLY = new Set(['read_file', 'list_files', 'search', 'todo_write', 'web_search', 'web_fetch', 'skill']);
 
 export function createTools(root: string): Tool[] {
   const abs = (p: unknown) => resolve(root, String(p ?? '.'));
@@ -474,7 +472,7 @@ export function createTools(root: string): Tool[] {
       type: 'function',
       function: {
         name: 'run_command',
-        description: `Run a shell command with ${shell().name}. It already runs in the project folder, so use paths relative to it${shell().name.includes('bash') ? ' (and forward slashes, never C:\\ backslashes)' : ''}. Use it to build, test, run scripts, use git and install packages. Commands get no keyboard input: pass flags like -y or -m instead of expecting prompts. Dev servers and watchers (npm run dev, vite, next dev, --watch…) run in the background automatically: you get their first output and an id; read more with bash_output, stop them with kill_shell. Returns exit code and output.`,
+        description: `Run a shell command with ${shell().name}. It already runs in the project folder, so use paths relative to it${shell().name.includes('bash') ? ' (and forward slashes, never C:\\ backslashes)' : ''}. Use it to build, test, run scripts, use git and install packages. Commands get no keyboard input: pass flags like -y or -m instead of expecting prompts. Dev servers and watchers (npm run dev, vite, next dev, --watch…) run in the background automatically: you get their first output (with the address) and an id; stop them with kill_shell. Returns exit code and output.`,
         parameters: {
           type: 'object',
           properties: {
@@ -498,7 +496,7 @@ export function createTools(root: string): Tool[] {
           return { content: clip(`It stopped right away (exit code ${b.code ?? 'killed'}):\n${out}`), isError: b.code !== 0, summary: `exit ${b.code ?? 'killed'}${errorLine(out.split(/\r?\n/)) ? ` · ${errorLine(out.split(/\r?\n/))}` : ''}` };
         const url = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?\S*/i.exec(out)?.[0];
         return {
-          content: clip(`Running in the background (id ${b.id}). It keeps running: don't start it again. Use bash_output with id ${b.id} to see new output, kill_shell to stop it.\nOutput so far:\n${out}`),
+          content: clip(`Running in the background (id ${b.id}). It keeps running: don't start it again. To check it, request its address (e.g. curl); stop it with kill_shell (id ${b.id}) when you're done.\nOutput so far:\n${out}`),
           summary: `running in the background (id ${b.id})${url ? ` · ${url}` : ''}`,
         };
       }
@@ -545,26 +543,6 @@ export function createTools(root: string): Tool[] {
     },
   };
 
-  const outputTool: Tool = {
-    spec: {
-      type: 'function',
-      function: {
-        name: 'bash_output',
-        description: 'New output from a command running in the background (started by run_command), and whether it is still running.',
-        parameters: { type: 'object', properties: { id: { type: 'number' } }, required: ['id'] },
-      },
-    },
-    risk: () => 'none',
-    describe: (a) => `${String(a['id'])}`,
-    async run(a) {
-      const b = background.get(Number(a['id']));
-      if (!b) return { content: `No background command ${String(a['id'])}. Running: ${[...background.entries()].filter(([, x]) => x.code === undefined).map(([i, x]) => `${i} (${x.command})`).join(', ') || 'none'}.`, isError: true };
-      const fresh = b.out.slice(b.read);
-      b.read = b.out.length;
-      const state = b.code === undefined ? 'still running' : `stopped (exit code ${b.code ?? 'killed'})`;
-      return { content: clip(`${b.command}: ${state}.\n${fresh.trimEnd() || '(no new output)'}`), summary: `${state}${fresh.trim() ? ` · ${fresh.trim().split(/\r?\n/).at(-1)!.slice(0, 80)}` : ''}` };
-    },
-  };
   const stopTool: Tool = {
     spec: {
       type: 'function',
@@ -581,5 +559,5 @@ export function createTools(root: string): Tool[] {
     },
   };
 
-  return [readFileTool, listFilesTool, searchTool, editFileTool, writeFileTool, runTool, outputTool, stopTool, todoTool, webSearchTool(), webFetchTool()];
+  return [readFileTool, listFilesTool, searchTool, editFileTool, writeFileTool, runTool, stopTool, todoTool, webSearchTool(), webFetchTool()];
 }

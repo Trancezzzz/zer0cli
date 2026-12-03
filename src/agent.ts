@@ -66,7 +66,7 @@ export function systemPrompt(root: string, now = new Date()): string {
     '- When a command fails, read its output and fix the cause before running anything again. Never rerun the same failing command unchanged; if the folder has no project in it, say so instead of guessing.',
     '- Make the smallest correct change that fully solves the task. Match the code style already there.',
     '- Use edit_file for changes to existing files (exact old_string from a fresh read); write_file only for new files or full rewrites.',
-    '- Verify: run the build, tests or the program with run_command after changing code, and fix what fails. A dev server keeps running in the background: check its output with bash_output instead of starting it again, and stop it with kill_shell when you are done with it.',
+    '- Verify: run the build, tests or the program with run_command after changing code, and fix what fails. A dev server keeps running in the background: do not start it again; check it by requesting its address (curl), and stop it with kill_shell when you are done with it.',
     '- For work with several steps, keep a checklist with todo_write: one item in_progress at a time, marked done as you finish.',
     "- You have the internet: web_search finds pages (docs, error messages, versions, news, anything current or outside the project) and web_fetch reads one (say what you need in its prompt). Search instead of guessing or saying you can't browse; mention the links you used.",
     '- Carry the task through on your own across many steps. Ask the user only when a wrong guess would waste real effort.',
