@@ -144,6 +144,13 @@ describe.runIf(OUT)('design snapshots', () => {
     await t.type('\x18', 30);
     await t.type('m', 400);
     save('6-models');
+    await t.type('\x1b', 80);
+    await t.type('\x18', 30);
+    await t.type('c', 2500); // local servers are checked live (1.5s each, in parallel)
+    save('7-connect');
+    await t.type('\r', 200);
+    await t.type('sk-ant-0123456789', 100);
+    save('8-key');
     app.unmount();
     server.close();
   }, 30_000);

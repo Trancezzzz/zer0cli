@@ -97,6 +97,8 @@ export function saveKey(id: string, key: string | null, dir = configDir()) {
 /** Remembered choices: the last model, and a custom OpenAI-compatible server URL. */
 export interface State {
   model?: string;
+  /** Recently used models, newest first (shown first in the model picker). */
+  recent?: string[];
   serverUrl?: string;
 }
 export const loadState = (dir = configDir()) => readJson<State>(join(dir, 'state.json'), {});

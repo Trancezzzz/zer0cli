@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -79,7 +79,8 @@ describe('TUI', () => {
     });
     const first = await t.until('Connect a provider');
     expect(first).toContain('Anthropic');
-    expect(first).toContain('OPENROUTER_API_KEY');
+    expect(first).toContain('add an API key'); // not-yet-connected providers
+    expect(first).toContain('CLOUD');
     expect(first).toContain('no model yet');
     await t.type('anthro');
     await t.type('\r');
@@ -127,13 +128,21 @@ describe('TUI', () => {
     await t.type('mod');
     await t.until('switch model');
     await t.type('\r');
-    await t.until('demo/smart');
+    await t.until('smart');
+    expect(t.screen()).toContain('DEMO'); // grouped by provider
     await t.type('\x1b'); // esc closes
     await t.until('Try "find and fix');
     await t.type('\t'); // back to build
     await t.type('/compact');
     await t.type('\r');
     await t.until(/Compacted: the conversation now continues from a \d+-word summary/);
+
+    // Checkpoints: /rewind undoes the whole turn, file included, and puts the prompt back.
+    await t.type('/rewind');
+    await t.type('\r');
+    await t.until('Rewound the last turn: restored hello.txt');
+    expect(existsSync(join(cwd, 'hello.txt'))).toBe(false);
+    await t.until('> make hello.txt'); // the prompt is back in the box
     app.unmount();
   }, 20_000);
 });

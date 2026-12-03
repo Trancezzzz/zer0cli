@@ -45,7 +45,8 @@ zer0 -m anthropic/claude-sonnet-5-5 "review src/"
 | `ctrl+c` twice | quit |
 
 Commands: `/init` (write ZER0.md), `/review` (review uncommitted changes), `/commit`, `/compact`
-(summarise to free context), `/models`, `/connect`, `/sessions`, `/new`, `/undo`, `/auto`, `/help`.
+(summarise to free context), `/rewind` (undo the whole last turn: files and conversation),
+`/models`, `/connect`, `/sessions`, `/new`, `/undo`, `/auto`, `/help`.
 
 ## Tools and safety
 
@@ -57,6 +58,18 @@ prompt fails at once instead of hanging.
 
 Long sessions are trimmed to fit the model's context automatically (old tool output first); `/compact`
 does it with a summary. Temporary provider errors (rate limits, overload) are retried.
+
+Permission rules skip the question or block a call outright. Put them in `.zer0/settings.json` (the
+project, shared with your team) or `settings.json` in the settings folder below (just you):
+
+```json
+{ "permissions": {
+    "allow": ["run_command(npm test*)", "run_command(git status*)", "edit_file(src/**)"],
+    "deny":  ["edit_file(.env*)", "run_command(rm -rf*)", "read_file(secrets/**)"] } }
+```
+
+A rule is a tool name, optionally with a pattern for its main argument (path, command or URL; `*`
+matches anything). Deny always wins.
 
 Project instructions are read from `ZER0.md`, `AGENTS.md` or `CLAUDE.md`.
 

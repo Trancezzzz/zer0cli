@@ -4,11 +4,12 @@ import { Box, render, Static, Text, useApp, useInput, usePaste, useStdout } from
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { listAllModels, listModels } from './api';
 import { compact, runTurn, systemPrompt, type Approval, type Session } from './agent';
-import { loadProviders, PRESETS, presetConnection, route, saveKey, saveState, type Provider } from './config';
+import { loadProviders, loadState, PRESETS, presetConnection, route, saveKey, saveState, type Provider } from './config';
 import { diffLines, entryLines, markdownLines, pad, stepTitle, style, theme, welcomeLines } from './render';
 import { backspace, cleanPaste, del, deleteWordLeft, end, home, insert, killToEnd, killToStart, left, right, vertical, wordLeft, wordRight } from './editor';
 import { listSessions, newSession, saveSession, titleFrom, type Agent, type Entry, type SavedSession } from './sessions';
 import { projectFiles, READ_ONLY, runShell, type Tool } from './tools';
+import { loadRules } from './permissions';
 
 const SPINNER = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢'];
 const PLAN_NOTE =
@@ -17,14 +18,21 @@ const PLAN_NOTE =
 interface DialogItem {
   label: string;
   hint?: string;
+  /** A mark before the label: ● current, ✓ connected, ○ not connected, + add. */
+  icon?: string;
+  /** Section header shown above the first item of each group. */
+  group?: string;
   run: () => void;
 }
 type Dialog = {
   title: string;
   items: DialogItem[];
   loading?: boolean;
+  /** A line under the title: what's happening, or what went wrong (tone). */
+  note?: string;
+  tone?: 'info' | 'error';
   /** A text field instead of a list (e.g. pasting an API key). */
-  input?: { label: string; secret?: boolean; note?: string; submit: (value: string) => void };
+  input?: { label: string; secret?: boolean; note?: string; error?: string; submit: (value: string) => void };
 } | null;
 
 export interface TuiOptions {
@@ -72,7 +80,8 @@ export function App(opts: TuiOptions) {
   const refresh = () => bump((n) => n + 1);
   const trusted = useRef(new Set<string>());
   const [autoApprove, setAutoApprove] = useState(opts.autoApprove);
-  const agentSession = (): Session => ({ messages: saved.messages, model: saved.model, trusted: trusted.current, autoApprove, usage: saved.usage });
+  // Rules are re-read each turn, so edits to .zer0/settings.json apply at once.
+  const agentSession = (): Session => ({ messages: saved.messages, model: saved.model, trusted: trusted.current, autoApprove, usage: saved.usage, rules: loadRules(cwd) });
   const add = (e: Entry) => {
     saved.entries.push(e);
     refresh();
@@ -87,6 +96,7 @@ export function App(opts: TuiOptions) {
   const queue = useRef<string[]>([]);
   const notes = useRef<string[]>([]); // context for the next message (shell output, undo)
   const undo = useRef<{ path: string; before: string | null }[]>([]);
+  const turns = useRef<{ messages: number; prompt: string; changes: { path: string; before: string | null }[] }[]>([]);
   const [tick, setTick] = useState(0);
   useEffect(() => {
     if (!busy) return;
@@ -175,6 +185,9 @@ export function App(opts: TuiOptions) {
     });
     const message = [...notes.current, text, ...attached].join('\n\n') + (saved.agent === 'plan' ? PLAN_NOTE : '');
     notes.current = [];
+    // A checkpoint: where this turn starts, and every file it changes (for /rewind).
+    const turn = { messages: saved.messages.length, prompt: text, changes: [] as { path: string; before: string | null }[] };
+    turns.current.push(turn);
     const ctrl = new AbortController();
     abort.current = ctrl;
     setBusy({ since: Date.now(), label: 'Thinking' });
@@ -209,7 +222,10 @@ export function App(opts: TuiOptions) {
           setBusy({ since: Date.now(), label: description });
         },
         toolEnd: (_n, r) => {
-          if (r.changed) undo.current.push(r.changed);
+          if (r.changed) {
+            undo.current.push(r.changed);
+            turn.changes.push(r.changed);
+          }
           if (r.todos) saved.entries.push({ kind: 'todos', items: r.todos }); // the checklist itself is the step
           else saved.entries.push({ kind: 'tool', name: runningName, description: running, ok: !r.isError, summary: r.isError ? r.content.split('\n')[0]!.slice(0, 160) : (r.summary ?? ''), diff: r.diff, ms: Date.now() - stepStart });
           setBusy({ since: Date.now(), label: 'Thinking' });
@@ -249,6 +265,24 @@ export function App(opts: TuiOptions) {
     });
   }
 
+  /** /rewind: undo the whole last turn: every file back as it was, the turn removed from the conversation, its prompt back in the box. */
+  function rewind() {
+    if (busy) return say('Wait for zer0 to finish (or press esc) first');
+    const turn = turns.current.pop();
+    if (!turn) return say('Nothing to rewind in this session');
+    // Restore in reverse, so a file changed twice ends up as it was before the turn.
+    for (const c of [...turn.changes].reverse()) {
+      if (c.before === null) rmSync(c.path, { force: true });
+      else writeFileSync(c.path, c.before);
+    }
+    undo.current = undo.current.filter((u) => !turn.changes.includes(u));
+    saved.messages.splice(turn.messages);
+    const files = new Set(turn.changes.map((c) => relative(cwd, c.path).split(sep).join('/')));
+    add({ kind: 'info', text: `Rewound the last turn${files.size ? `: restored ${[...files].join(', ')}` : ' (it changed no files)'}. Its prompt is back in the box.` });
+    setInput(turn.prompt);
+    persist();
+  }
+
   function undoLast() {
     const last = undo.current.pop();
     if (!last) return say('Nothing to undo');
@@ -282,6 +316,7 @@ export function App(opts: TuiOptions) {
     if (abort.current) abort.current.abort();
     setSaved(newSession(cwd, saved.model, systemPrompt(cwd)));
     undo.current = [];
+    turns.current = [];
     trusted.current = new Set();
   };
   const setAgent = (a: Agent) => {
@@ -296,43 +331,80 @@ export function App(opts: TuiOptions) {
   };
   const chooseModel = (id: string) => {
     saved.model = id;
-    saveState({ model: id }); // remembered for next time
+    const recent = [id, ...(loadState().recent ?? []).filter((r) => r !== id)].slice(0, 5);
+    saveState({ model: id, recent }); // remembered for next time
     refresh();
     say(`Model: ${id}`);
   };
+  const providerName = (id: string) => providers.find((p) => id.startsWith(`${p.id}/`))?.name ?? id.split('/')[0]!;
+  /** Models grouped by provider, recently used first; providers that failed are explained in the panel. */
   const openModels = (from: Provider[] = providers) => {
-    openDialog({ title: 'Switch model', items: [], loading: true });
+    openDialog({ title: 'Choose a model', items: [], loading: true });
     void listAllModels(from).then(({ models, errors }) => {
-      for (const e of errors) add({ kind: 'error', text: `${e.provider.name}: ${e.message}` });
+      const recent = (loadState().recent ?? []).filter((r) => models.includes(r));
+      const item = (id: string, group: string): DialogItem => ({
+        label: id.slice(id.indexOf('/') + 1),
+        hint: id.startsWith('local/') ? 'runs on this computer' : undefined,
+        icon: id === saved.model ? '●' : undefined,
+        group,
+        run: () => chooseModel(id),
+      });
+      const items: DialogItem[] = [
+        ...recent.map((id) => item(id, 'Recent')),
+        ...models.filter((m) => !recent.includes(m)).map((id) => item(id, providerName(id))),
+        { label: 'Connect another provider…', hint: 'API key or local server', icon: '+', group: ' ', run: openConnect },
+      ];
       setDialog((d) =>
-        d?.title === 'Switch model'
+        d?.title === 'Choose a model'
           ? {
-              title: 'Switch model',
-              items: [
-                ...models.map((id) => ({ label: id, hint: id === saved.model ? 'current' : undefined, run: () => chooseModel(id) })),
-                { label: '+ Connect a provider…', hint: 'add an API key', run: openConnect },
-              ],
+              title: 'Choose a model',
+              note: errors.length ? errors.map((e) => `${e.provider.name}: ${e.message}`).join(' · ') : models.length ? undefined : 'No models yet. Connect a provider, or start Ollama / LM Studio.',
+              tone: errors.length ? 'error' : 'info',
+              items,
             }
           : d,
       );
+      setDsel(Math.max(0, items.findIndex((i) => i.icon === '●'))); // start on the current model
     });
   };
-  /** Pick a provider, paste its key; the key is checked against the provider before it is saved. */
-  const openConnect = () =>
-    openDialog({
-      title: 'Connect a provider',
-      items: [
-        ...PRESETS.filter((p) => !p.local).map((p) => {
-          const current = providers.find((x) => x.id === p.id);
-          return {
-            label: p.name,
-            hint: current ? (current.source === 'env' ? `connected (${p.env[0]})` : 'connected') : p.env[0],
-            run: () => askKey(p.id),
-          };
-        }),
-        { label: 'Local or custom server (URL)…', hint: 'any OpenAI-compatible server', run: () => askServer() },
-      ],
-    });
+  /** Cloud providers (key status) and this computer (downloaded models, local servers checked live). */
+  const openConnect = () => {
+    const local = providers.find((p) => p.kind === 'gguf');
+    const servers = PRESETS.filter((p) => p.local);
+    const build = (status: Record<string, string>): DialogItem[] => [
+      ...PRESETS.filter((p) => !p.local).map((p): DialogItem => {
+        const current = providers.find((x) => x.id === p.id);
+        return {
+          label: p.name,
+          icon: current ? '✓' : '○',
+          hint: current ? (current.source === 'env' ? `connected · ${p.env[0]}` : 'connected') : 'add an API key',
+          group: 'Cloud',
+          run: () => askKey(p.id),
+        };
+      }),
+      ...(local ? [{ label: 'Models downloaded in zer0bot', icon: '✓', hint: 'ready, no key needed', group: 'This computer', run: () => openModels([local]) }] : []),
+      ...servers.map((p): DialogItem => ({
+        label: p.name.replace(' (this computer)', ''),
+        icon: status[p.id]?.startsWith('running') ? '✓' : '○',
+        hint: status[p.id] ?? 'checking…',
+        group: 'This computer',
+        run: () => (status[p.id]?.startsWith('running') ? openModels(providers.filter((x) => x.id === p.id)) : say(`${p.name.replace(' (this computer)', '')} isn't running. Start it, then try again.`)),
+      })),
+      { label: 'Custom server (URL)…', icon: '+', hint: 'any OpenAI-compatible server', group: 'This computer', run: () => askServer() },
+    ];
+    openDialog({ title: 'Connect a provider', items: build({}) });
+    const status: Record<string, string> = {};
+    void Promise.all(
+      servers.map(async (p) => {
+        try {
+          const ids = await listModels({ baseUrl: p.baseUrl, apiKey: '' }, AbortSignal.timeout(1500));
+          status[p.id] = `running · ${ids.length} ${ids.length === 1 ? 'model' : 'models'}`;
+        } catch {
+          status[p.id] = 'not running';
+        }
+      }),
+    ).then(() => setDialog((d) => (d?.title === 'Connect a provider' ? { ...d, items: build(status) } : d)));
+  };
   /** Any OpenAI-compatible server (another port, another machine): checked by listing its models. */
   const askServer = (problem?: string) =>
     openDialog({
@@ -340,11 +412,12 @@ export function App(opts: TuiOptions) {
       items: [],
       input: {
         label: 'URL',
-        note: problem ?? 'For example http://127.0.0.1:8080/v1 (llama.cpp, LocalAI, vLLM, a server on your network…). Ollama and LM Studio on this computer are found automatically.',
+        note: 'For example http://127.0.0.1:8080/v1 (llama.cpp, LocalAI, vLLM, or a server on your network).',
+        error: problem,
         submit: (url) => {
           const u = url.trim().replace(/\/+$/, '');
           if (!/^https?:\/\//.test(u)) return askServer('Start the URL with http:// or https://');
-          openDialog({ title: 'Checking the server…', items: [], loading: true });
+          openDialog({ title: 'Connect a server', items: [], loading: true, note: `Checking ${u}…` });
           listModels({ baseUrl: u, apiKey: '' }, AbortSignal.timeout(10_000)).then(
             () => {
               saveState({ serverUrl: u });
@@ -353,7 +426,7 @@ export function App(opts: TuiOptions) {
               add({ kind: 'info', text: `Connected ${u}.` });
               openModels(next.filter((p) => p.id === 'custom'));
             },
-            (err: unknown) => askServer(`Couldn't reach ${u} (${(err as Error).message}). Check it's running, then try again.`),
+            (err: unknown) => askServer(`Couldn't reach ${u} (${(err as Error).message}). Check it's running.`),
           );
         },
       },
@@ -366,11 +439,12 @@ export function App(opts: TuiOptions) {
       input: {
         label: 'API key',
         secret: true,
-        note: problem ?? `Create one at ${preset.keyUrl}. It is saved on this computer, for zer0 only.`,
+        note: `Get a key at ${preset.keyUrl}. It is checked with ${preset.name}, then saved on this computer for zer0 only.`,
+        error: problem,
         submit: (key) => {
           const k = key.trim();
           if (!k) return;
-          openDialog({ title: `Checking your ${preset.name} key…`, items: [], loading: true });
+          openDialog({ title: `Connect ${preset.name}`, items: [], loading: true, note: `Checking your key with ${preset.name}…` });
           listModels(presetConnection(preset, k), AbortSignal.timeout(15_000)).then(
             () => {
               saveKey(id, k);
@@ -379,7 +453,7 @@ export function App(opts: TuiOptions) {
               add({ kind: 'info', text: `Connected ${preset.name}.` });
               openModels(next.filter((p) => p.id === id)); // straight to its models
             },
-            (err: unknown) => askKey(id, `That key did not work (${(err as Error).message}). Paste it again.`),
+            (err: unknown) => askKey(id, `That key didn't work: ${(err as Error).message}. Paste it again.`),
           );
         },
       },
@@ -410,6 +484,7 @@ export function App(opts: TuiOptions) {
           persist();
           setSaved(s);
           undo.current = [];
+          turns.current = [];
               },
       })),
     });
@@ -425,7 +500,7 @@ export function App(opts: TuiOptions) {
         ['@file', 'attach a file · !command runs a shell command'],
         ['esc', 'interrupt zer0 · close · clear the prompt'],
         ['ctrl+p', 'command palette'],
-        ['ctrl+x then m / c / l / n / u / a', 'models · connect · sessions · new · undo · auto-approve'],
+        ['ctrl+x then m / c / l / n / u / r / a', 'models · connect · sessions · new · undo · rewind turn · auto-approve'],
         ['ctrl+c twice', 'quit'],
       ].map(([k, d]) => ({ label: k!, hint: d, run: () => {} })),
     });
@@ -443,6 +518,7 @@ export function App(opts: TuiOptions) {
     { name: '/disconnect', hint: 'forget a saved API key', run: openDisconnect },
     { name: '/agent', hint: 'switch Build / Plan', run: () => setAgent(saved.agent === 'build' ? 'plan' : 'build') },
     { name: '/undo', hint: "undo zer0's last file change", run: undoLast },
+    { name: '/rewind', hint: 'undo the whole last turn (files and conversation)', run: rewind },
     { name: '/auto', hint: 'toggle auto-approve', run: toggleAuto },
     { name: '/clear', hint: 'clear the conversation (same session)', run: () => { saved.entries = []; saved.messages = saved.messages.slice(0, 1); refresh(); } },
     { name: '/compact', hint: 'summarise the conversation to free up context', run: () => void doCompact() },
@@ -538,7 +614,7 @@ export function App(opts: TuiOptions) {
       return;
     }
     if (dialog) {
-      const shown = dialog.items.filter((i) => `${i.label} ${i.hint ?? ''}`.toLowerCase().includes(filter.toLowerCase()));
+      const shown = filterItems(dialog.items, filter);
       if (key.escape) return setDialog(null);
       if (key.upArrow) return setDsel((s) => Math.max(0, s - 1));
       if (key.downArrow) return setDsel((s) => Math.min(shown.length - 1, s + 1));
@@ -564,6 +640,7 @@ export function App(opts: TuiOptions) {
       if (k === 'l') return openSessions();
       if (k === 'n') return startNew();
       if (k === 'u') return undoLast();
+      if (k === 'r') return rewind();
       if (k === 'a') return toggleAuto();
       if (k === 'h' || k === '?') return openHelp();
       if (k === 'q') return exit();
@@ -777,59 +854,89 @@ function ApprovalView({ approval, width }: { approval: { tool: string; descripti
   );
 }
 
-/** A panel (opencode-style) for the palette, models, sessions, connect and key entry. */
+/** Items that match the filter (label, hint or group). */
+export const filterItems = (items: DialogItem[], filter: string) => {
+  const q = filter.trim().toLowerCase();
+  return q ? items.filter((i) => `${i.label} ${i.hint ?? ''} ${i.group ?? ''}`.toLowerCase().includes(q)) : items;
+};
+
+/** The filter text highlighted inside a label. */
+function mark(label: string, filter: string, on: boolean): string {
+  const q = filter.trim();
+  const at = q ? label.toLowerCase().indexOf(q.toLowerCase()) : -1;
+  const paint = on ? style.accent : (s: string) => s;
+  if (at < 0) return paint(label);
+  return paint(label.slice(0, at)) + style.bold(style.accent(label.slice(at, at + q.length))) + paint(label.slice(at + q.length));
+}
+
+/** A panel (opencode-style) for choosing models, connecting providers, sessions, commands and key entry. */
 function DialogView({ dialog, filter, sel, room, width }: { dialog: NonNullable<Dialog>; filter: string; sel: number; room: number; width: number }) {
-  const w = Math.min(width, 80);
+  const w = Math.min(width, 84);
   const rowW = w - 4;
-  const shown = dialog.items.filter((i) => `${i.label} ${i.hint ?? ''}`.toLowerCase().includes(filter.toLowerCase()));
-  const rows = Math.min(room, 12);
+  const shown = filterItems(dialog.items, filter);
+  const rows = Math.max(3, Math.min(room, 14));
   const start = Math.max(0, Math.min(sel - Math.floor(rows / 2), shown.length - rows));
+  const visible = shown.slice(start, start + rows);
+  const note = dialog.note ? (dialog.tone === 'error' ? style.red(dialog.note) : style.gray(dialog.note)) : '';
+  const footer = dialog.input ? 'paste · enter to continue · esc to cancel' : '↑↓ move · enter choose · type to search · esc close';
   return (
     <Box flexDirection="column" width={w} backgroundColor={theme.panel} paddingX={2} paddingY={1} marginTop={1}>
       <Box justifyContent="space-between">
-        <Text>{style.bold(dialog.title)}</Text>
-        <Text>{style.gray('esc')}</Text>
+        <Text>
+          {style.accent('▍')}
+          {style.bold(dialog.title)}
+        </Text>
+        <Text>{style.gray(dialog.loading ? 'loading…' : dialog.input ? '' : `${shown.length} ${shown.length === 1 ? 'item' : 'items'}`)}</Text>
       </Box>
+      {note && <Text wrap="wrap">{note}</Text>}
       <Text> </Text>
       {dialog.input ? (
         <>
-          <Text>
-            {style.gray(`${dialog.input.label}  `)}
-            {/* Secrets show only their length, never their characters. */}
-            {dialog.input.secret ? '•'.repeat(Math.min(filter.length, 48)) : filter}
-            {style.inverse(' ')}
-          </Text>
-          {dialog.input.note && (
-            <>
-              <Text> </Text>
-              <Text wrap="wrap">{style.gray(dialog.input.note)}</Text>
-            </>
-          )}
-          <Text> </Text>
-          <Text>{style.gray('paste · enter to save')}</Text>
+          <Box borderStyle="round" borderColor={dialog.input.error ? '#F87171' : theme.accent} paddingX={1}>
+            <Text>
+              {style.gray(`${dialog.input.label}  `)}
+              {/* Secrets show only their length, never their characters. */}
+              {dialog.input.secret ? '•'.repeat(Math.min(filter.length, 48)) : filter}
+              {style.inverse(' ')}
+            </Text>
+          </Box>
+          {dialog.input.error && <Text wrap="wrap">{style.red(dialog.input.error)}</Text>}
+          {dialog.input.note && <Text wrap="wrap">{style.gray(dialog.input.note)}</Text>}
         </>
       ) : (
         <>
           <Text>
-            {style.accent('› ')}
+            {style.accent('⌕ ')}
             {filter || style.gray('Search')}
+            {style.inverse(' ')}
           </Text>
           <Text> </Text>
           {dialog.loading && <Text>{style.gray('Loading…')}</Text>}
-          {!dialog.loading && !shown.length && <Text>{style.gray('Nothing here.')}</Text>}
-          {shown.slice(start, start + rows).map((item, i) => {
+          {!dialog.loading && !shown.length && <Text>{style.gray(filter ? `Nothing matches "${filter}".` : 'Nothing here.')}</Text>}
+          {start > 0 && <Text>{style.gray(`  ↑ ${start} more`)}</Text>}
+          {visible.map((item, i) => {
             const on = start + i === sel;
+            const prev = visible[i - 1] ?? shown[start - 1];
+            const header = item.group && item.group !== prev?.group ? item.group : null;
+            const icon = item.icon ? `${item.icon === '●' || item.icon === '✓' ? style.green(item.icon) : style.gray(item.icon)} ` : '  ';
+            const hint = item.hint ? style.gray(item.hint) : '';
             return (
-              <Text key={`${item.label}-${i}`} wrap="truncate" backgroundColor={on ? theme.selected : undefined}>
-                {pad(` ${on ? style.accent(item.label) : item.label}`, rowW - (item.hint ? item.hint.length + 1 : 0))}
-                {item.hint ? style.gray(item.hint) : ''}
-                {item.hint ? ' ' : ''}
-              </Text>
+              <Box key={`${item.group}-${item.label}-${i}`} flexDirection="column">
+                {header && header.trim() && <Text>{style.gray(style.bold(header.toUpperCase()))}</Text>}
+                {header === ' ' && <Text> </Text>}
+                <Text wrap="truncate" backgroundColor={on ? theme.selected : undefined}>
+                  {pad(`${on ? style.accent('❯') : ' '} ${icon}${mark(item.label, filter, on)}`, rowW - (item.hint ? item.hint.length + 1 : 0))}
+                  {hint}
+                  {item.hint ? ' ' : ''}
+                </Text>
+              </Box>
             );
           })}
-          {shown.length > rows && <Text>{style.gray(` ${shown.length} items · type to filter`)}</Text>}
+          {start + rows < shown.length && <Text>{style.gray(`  ↓ ${shown.length - start - rows} more`)}</Text>}
         </>
       )}
+      <Text> </Text>
+      <Text>{style.gray(footer)}</Text>
     </Box>
   );
 }

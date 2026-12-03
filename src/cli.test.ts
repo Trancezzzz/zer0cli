@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -217,5 +217,33 @@ describe('handling', () => {
     expect(explainHttp(400, '{"error":{"message":"maximum context length is 8192 tokens"}}', 'm')).toMatch(/^The conversation is too long for this model\. Use \/compact/);
     expect(unreachable('http://127.0.0.1:11434/v1', { cause: { code: 'ECONNREFUSED' } })).toMatch(/\(ECONNREFUSED\)\. Is that server \(Ollama, LM Studio…\) running\?/);
     expect(unreachable('https://api.openai.com/v1', new Error('fetch failed'))).toMatch(/Check your internet connection/);
+  });
+});
+
+describe('permission rules in the agent loop', () => {
+  it('a denied call never runs and never asks', async () => {
+    const root = project();
+    let n = 0;
+    const server = createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        n++;
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        const send = (o: unknown) => res.write(`data: ${JSON.stringify(o)}\n\n`);
+        if (n === 1) send({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'write_file', arguments: '{"path":"notes.txt","content":"x"}' } }] }, finish_reason: 'tool_calls' }] });
+        else send({ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] });
+        res.end('data: [DONE]\n\n');
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const providers = [{ id: 't', name: 'T', baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, apiKey: '', source: 'custom' as const }];
+    const session: Session = { messages: [{ role: 'system', content: 's' }], model: 't/m', trusted: new Set(), autoApprove: false, usage: { input: 0, output: 0 }, rules: { allow: [], deny: ['write_file(*.txt)'] } };
+    const asked: string[] = [];
+    const ends: string[] = [];
+    await runTurn(providers, session, createTools(root), 'go', { text: () => {}, toolStart: () => {}, toolEnd: (_n, r) => ends.push(r.summary ?? ''), approve: async (_n, d) => (asked.push(d), 'yes') }, signal());
+    server.close();
+    expect(asked).toEqual([]);
+    expect(ends).toEqual(['blocked by a permission rule']);
+    expect(existsSync(join(root, 'notes.txt'))).toBe(false);
   });
 });

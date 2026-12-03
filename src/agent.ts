@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { chat, type Message } from './api';
 import { contextBudget, fitContext } from './context';
 import { runLocal } from './local-worker';
+import { ruleFor, type Rules } from './permissions';
 import { route, type Provider } from './config';
 import { shell, type Tool, type ToolResult } from './tools';
 
@@ -57,6 +58,8 @@ export interface Session {
   trusted: Set<string>;
   autoApprove: boolean;
   usage: { input: number; output: number };
+  /** Permission rules (.zer0/settings.json): always allow / never allow specific calls. */
+  rules?: Rules;
 }
 
 /** One user request: model → tools → model … until it answers without tools (or hits the step limit). */
@@ -104,7 +107,15 @@ export async function runTurn(providers: Provider[], session: Session, tools: To
           continue;
         }
         const description = tool.describe(args);
-        const needsAsk = tool.risk(args) === 'change' && !session.autoApprove && !session.trusted.has(name);
+        const rule = session.rules ? ruleFor(session.rules, name, args) : null;
+        if (rule === 'deny') {
+          result = { content: `Blocked by a permission rule in .zer0/settings.json: ${description}. Don't retry it; find another way or tell the user.`, isError: true, summary: 'blocked by a permission rule' };
+          io.toolStart(name, description);
+          io.toolEnd(name, result);
+          session.messages.push({ role: 'tool', tool_call_id: call.id, content: result.content });
+          continue;
+        }
+        const needsAsk = rule !== 'allow' && tool.risk(args) === 'change' && !session.autoApprove && !session.trusted.has(name);
         const decision: Approval = needsAsk ? await io.approve(name, description, args) : 'yes';
         if (decision === 'always') session.trusted.add(name);
         if (decision === 'no') result = { content: 'The user declined this action. Ask what they want instead, or try another approach.', isError: true };

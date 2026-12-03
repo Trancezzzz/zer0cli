@@ -5,6 +5,7 @@ import { projectInstructions, runTurn, systemPrompt, type AgentIO, type Approval
 import { configDir, loadProviders, loadState, PRESETS, route, type Provider } from './config';
 import { serveLocalWorker } from './local-worker';
 import { listSessions } from './sessions';
+import { loadRules } from './permissions';
 import { createTools } from './tools';
 
 /** Stamped in by build.mjs from package.json. */
@@ -176,7 +177,7 @@ async function main() {
       process.exitCode = 1;
       return;
     }
-    const session: Session = { messages: last?.messages ?? [{ role: 'system', content: systemPrompt(args.cwd) }], model, trusted: new Set(), autoApprove: args.yes, usage: { input: 0, output: 0 } };
+    const session: Session = { messages: last?.messages ?? [{ role: 'system', content: systemPrompt(args.cwd) }], model, trusted: new Set(), autoApprove: args.yes, usage: { input: 0, output: 0 }, rules: loadRules(args.cwd) };
     return runOnce(providers, session, args.cwd, [args.prompt, piped].filter(Boolean).join('\n\n'));
   }
 
