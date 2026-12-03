@@ -62,6 +62,10 @@ export interface TuiOptions {
   project: string | null;
 }
 
+/** Undo and /rewind keep whole files as they were: enough history to be useful, not unbounded. */
+const MAX_TURNS = 30;
+const MAX_UNDO = 200;
+
 const ago = (t: number) => {
   const m = Math.round((Date.now() - t) / 60_000);
   return m < 1 ? 'just now' : m < 60 ? `${m}m ago` : m < 1440 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`;
@@ -221,6 +225,7 @@ export function App(opts: TuiOptions) {
     // A checkpoint: where this turn starts, and every file it changes (for /rewind).
     const turn = { messages: saved.messages.length, prompt: text, changes: [] as { path: string; before: string | null }[] };
     turns.current.push(turn);
+    if (turns.current.length > MAX_TURNS) turns.current.splice(0, turns.current.length - MAX_TURNS);
     const ctrl = new AbortController();
     abort.current = ctrl;
     setBusy({ since: Date.now(), label: 'Thinking' });
@@ -260,6 +265,7 @@ export function App(opts: TuiOptions) {
         toolEnd: (_n, r) => {
           if (r.changed) {
             undo.current.push(r.changed);
+            if (undo.current.length > MAX_UNDO) undo.current.splice(0, undo.current.length - MAX_UNDO);
             turn.changes.push(r.changed);
           }
           if (r.todos) saved.entries.push({ kind: 'todos', items: r.todos }); // the checklist itself is the step
@@ -1015,7 +1021,7 @@ export function App(opts: TuiOptions) {
   // printed once (Ink <Static>) and stay in the scrollback, so the mouse wheel, selecting and copying
   // all work and nothing flickers. Only the small live area at the bottom is redrawn.
   const width = Math.max(40, cols - 2);
-  const printed = useRef<{ session: SavedSession | null; count: number; log: { key: string; text: string }[] }>({ session: null, count: 0, log: [] });
+  const printed = useRef<{ session: SavedSession | null; count: number; log: { key: string; text: string }[]; items: { key: string; text: string }[]; freed: number; printedUpTo: number }>({ session: null, count: 0, log: [], items: [], freed: 0, printedUpTo: 0 });
   const p = printed.current;
   if (p.session !== saved || saved.entries.length < p.count) {
     // First paint, another session opened, a new one started, or /clear.
@@ -1028,6 +1034,14 @@ export function App(opts: TuiOptions) {
     for (const e of saved.entries.slice(p.count)) p.log.push({ key: `${p.log.length}`, text: entryLines(e, width).join('\n') });
     p.count = saved.entries.length;
   }
+  // Ink prints <Static> items once and never reads them again, so earlier items drop their text (long
+  // sessions would otherwise keep every printed line twice). Items added in this render keep theirs.
+  for (let i = p.freed; i < p.printedUpTo; i++) p.log[i]!.text = '';
+  p.freed = p.printedUpTo;
+  p.printedUpTo = p.log.length;
+  // A new array only when items were added (Static notices new items by the array changing), not on
+  // every spinner tick or streamed chunk.
+  if (p.items.length !== p.log.length) p.items = [...p.log];
 
   // The live area must stay shorter than the window, or the terminal scrolls mid-redraw and duplicates lines.
   const room = Math.max(4, rows - 9 - (suggestions.length ? Math.min(8, suggestions.length) + 2 : 0));
@@ -1053,7 +1067,7 @@ export function App(opts: TuiOptions) {
 
   return (
     <>
-      <Static items={[...p.log]}>{(item) => <Text key={item.key}>{item.text}</Text>}</Static>
+      <Static items={p.items}>{(item) => <Text key={item.key}>{item.text}</Text>}</Static>
       <Box flexDirection="column" width={width + 2} paddingX={1}>
         {liveShown.length > 0 && (
           <Box flexDirection="column" marginTop={1}>

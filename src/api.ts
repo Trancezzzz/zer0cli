@@ -94,8 +94,9 @@ const RETRYABLE = new Set([408, 409, 425, 429, 500, 502, 503, 504, 529]);
 
 const sleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
-    const t = setTimeout(resolve, ms);
-    signal.addEventListener('abort', () => (clearTimeout(t), reject(signal.reason as Error)), { once: true });
+    const onAbort = () => (clearTimeout(t), reject(signal.reason as Error));
+    const t = setTimeout(() => (signal.removeEventListener('abort', onAbort), resolve()), ms);
+    signal.addEventListener('abort', onAbort, { once: true });
   });
 
 /** POST to chat/completions, retrying network failures and temporary errors (honouring retry-after). */

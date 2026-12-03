@@ -48,11 +48,13 @@ function startWorker() {
   });
   let stderr = '';
   child.stderr.on('data', (d: Buffer) => (stderr = (stderr + d.toString()).slice(-2000)));
+  const killOnQuit = () => child.kill();
+  process.on('exit', killOnQuit);
   child.on('exit', (code) => {
     for (const [id, h] of handlers) h({ id, type: 'error', message: `The local model helper stopped (exit ${code}). ${stderr.trim().split('\n').at(-1) ?? ''}`.trim() });
     worker = null;
+    process.off('exit', killOnQuit); // a restarted helper adds its own
   });
-  process.on('exit', () => child.kill());
   worker = { child, handlers };
   hold(false);
   return worker;

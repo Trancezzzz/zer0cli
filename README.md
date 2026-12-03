@@ -6,8 +6,23 @@ in zer0bot (run on this computer, offline), or a local server like Ollama.
 
 ## Install
 
-zer0bot → Settings → General → Local API server → **Install the zer0 command**. Node.js is used
-when installed (needed for the interactive app); zer0bot's runtime runs one-off tasks without it.
+Install it with one line (needs Node.js 20+; no admin rights):
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/Trancezzzz/zer0bot/master/install.ps1 | iex
+```
+
+```sh
+# macOS and Linux
+curl -fsSL https://raw.githubusercontent.com/Trancezzzz/zer0bot/master/install.sh | sh
+```
+
+The script downloads `zer0.mjs` from the latest release, checks its SHA-256, adds a `zer0` command
+(`%LOCALAPPDATA%\zer0bot\bin` on Windows, `~/.local/bin` elsewhere) and puts it on your PATH. Run it
+again to update. If you use the zer0bot app, it installs and updates the same command for you.
+
+Or from the app: zer0bot → Settings → General → Local API server → **Install the zer0 command**.
 
 ## Connect a model
 
