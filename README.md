@@ -105,6 +105,11 @@ Every model, local ones included, can use the internet with two tools shaped lik
 - `web_fetch` reads one page as clean text. Given what it's looking for (`prompt`), it returns only the
   parts of a long page about that, so a whole docs page fits even a small local model's memory.
   http is upgraded to https; private and local network addresses are refused (use `curl` for those).
+- GitHub links (repos, files, folders, issues, pull requests, releases, commits, gists) and npm / PyPI
+  package pages are read through their official APIs, so they work fully (their web pages are drawn by
+  JavaScript or refuse automated readers). Set `GITHUB_TOKEN` for private repositories and higher rate
+  limits; it is only ever sent to api.github.com. With the `gh` command installed and signed in, zer0
+  can also use it (`gh pr diff`, `gh issue view`, `gh api`…).
 
 Search works without a key (DuckDuckGo answers and Wikipedia, through their official APIs), which is
 fine for facts but thin for code. For real web results, any of these is used first when present:

@@ -1,5 +1,9 @@
 # What's new in zer0
 
+## 0.23.0
+- **GitHub, npm and PyPI links work fully**: GitHub issue, pull request and file pages are drawn by JavaScript (reading them gave blank lines or menus) and npm refuses automated readers. zer0 now reads them through their official APIs: repositories with their README, files, folders, issues and pull requests with comments and changed files, releases, commits, gists, and npm / PyPI packages (version, dependencies, README).
+- Set `GITHUB_TOKEN` for private repositories and higher rate limits (sent only to api.github.com). The model also knows it can use the `gh` command when it's installed and signed in.
+
 ## 0.22.0
 Closer to Claude Code and opencode:
 - **Edits read like Claude Code's**: "Updated src/app.ts with 2 additions and 1 removal", and the diff shows only the lines that really changed, with line numbers and a line of context.

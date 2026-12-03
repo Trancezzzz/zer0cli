@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fetchReadable, webSearch, type SearchConfig } from './web-core';
 import { configDir } from './config';
+import { sitePage } from './sites';
 import type { Tool } from './tools';
 
 /**
@@ -170,14 +171,14 @@ export function focusText(text: string, prompt: string, budget = FOCUSED): { tex
   return { text: out.join('\n\n'), focused: true };
 }
 
-export function webFetchTool(read: typeof fetchReadable = fetchReadable): Tool {
+export function webFetchTool(read: typeof fetchReadable = fetchReadable, site: typeof sitePage = sitePage): Tool {
   return {
     spec: {
       type: 'function',
       function: {
         name: 'web_fetch',
         description:
-          'Read a web page (documentation, an issue, an article, an API reference) as clean text. Say what you are looking for in prompt: long pages then return only the parts about it. http is upgraded to https. Public sites only; for a local server use run_command (curl).',
+          'Read a web page (documentation, an issue, an article, an API reference) as clean text. Say what you are looking for in prompt: long pages then return only the parts about it. GitHub links (repos, files, folders, issues, pull requests, releases, commits, gists), npm and PyPI package pages are read through their APIs, so they work fully. http is upgraded to https. Public sites only; for a local server use run_command (curl).',
         parameters: {
           type: 'object',
           properties: {
@@ -196,7 +197,8 @@ export function webFetchTool(read: typeof fetchReadable = fetchReadable): Tool {
       url = url.replace(/^http:\/\//i, 'https://');
       const prompt = String(a['prompt'] ?? '').trim();
       try {
-        const page = await read(url, { signal }, PAGE_LIMIT);
+        // GitHub, npm and PyPI through their APIs (their pages are drawn by JavaScript or refuse readers).
+        const page = (await site(url, signal)) ?? (await read(url, { signal }, PAGE_LIMIT));
         const moved = host(page.url) !== host(url) ? `(Redirected to another site: ${page.url})\n` : '';
         const { text, focused } = prompt ? focusText(page.text, prompt) : { text: page.text.length > WHOLE ? `${page.text.slice(0, WHOLE)}\n…` : page.text, focused: false };
         const more = page.text.length > text.length

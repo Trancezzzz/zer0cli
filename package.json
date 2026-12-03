@@ -1,6 +1,6 @@
 {
   "name": "zer0cli",
-  "version": "0.22.0",
+  "version": "0.23.0",
   "description": "zer0: a coding agent in your terminal. Any model: cloud providers with your own key, or local ones.",
   "type": "module",
   "bin": {
