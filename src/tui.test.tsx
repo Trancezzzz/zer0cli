@@ -130,6 +130,10 @@ describe('TUI', () => {
     await t.until('demo/smart');
     await t.type('\x1b'); // esc closes
     await t.until('Try "find and fix');
+    await t.type('\t'); // back to build
+    await t.type('/compact');
+    await t.type('\r');
+    await t.until(/Compacted: the conversation now continues from a \d+-word summary/);
     app.unmount();
   }, 20_000);
 });

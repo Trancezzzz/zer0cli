@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { runTurn, type AgentIO, type Session } from './agent';
-import { sseEvents } from './api';
+import { explainHttp, sseEvents, unreachable } from './api';
 import { loadKeys, loadProviders, route, saveKey } from './config';
 import { localModels, toHistory } from './llama';
 import { createTools, globToRegex, htmlToText } from './tools';
@@ -200,5 +200,22 @@ describe('tool upgrades', () => {
     writeFileSync(join(root, 'w.txt'), 'a\r\nb\r\n');
     await tool(root, 'write_file').run({ path: 'w.txt', content: 'x\ny\n' }, signal());
     expect(readFileSync(join(root, 'w.txt'), 'utf8')).toBe('x\r\ny\r\n');
+  });
+});
+
+describe('handling', () => {
+  it('a command waiting for keyboard input fails at once instead of hanging', async () => {
+    const started = Date.now();
+    const r = await tool(project(), 'run_command').run({ command: 'node -e "process.stdin.once(\'data\', () => {}); process.stdin.on(\'end\', () => process.exit(4))"' }, signal());
+    expect(r.content).toMatch(/^exit code 4/);
+    expect(Date.now() - started).toBeLessThan(10_000);
+  });
+
+  it('explains provider failures in plain words', () => {
+    expect(explainHttp(401, '{"error":{"message":"invalid x-api-key"}}', 'm')).toMatch(/^The API key was rejected \(401\)\. Reconnect the provider with \/connect\. invalid x-api-key$/);
+    expect(explainHttp(404, '', 'gpt-9')).toMatch(/The model "gpt-9" wasn't found/);
+    expect(explainHttp(400, '{"error":{"message":"maximum context length is 8192 tokens"}}', 'm')).toMatch(/^The conversation is too long for this model\. Use \/compact/);
+    expect(unreachable('http://127.0.0.1:11434/v1', { cause: { code: 'ECONNREFUSED' } })).toMatch(/\(ECONNREFUSED\)\. Is that server \(Ollama, LM Studio…\) running\?/);
+    expect(unreachable('https://api.openai.com/v1', new Error('fetch failed'))).toMatch(/Check your internet connection/);
   });
 });

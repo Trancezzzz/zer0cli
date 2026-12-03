@@ -4,6 +4,7 @@ import { listAllModels } from './api';
 import { projectInstructions, runTurn, systemPrompt, type AgentIO, type Approval, type Session } from './agent';
 import { configDir, loadProviders, loadState, PRESETS, route, type Provider } from './config';
 import { serveLocalWorker } from './local-worker';
+import { listSessions } from './sessions';
 import { createTools } from './tools';
 
 /** Stamped in by build.mjs from package.json. */
@@ -31,6 +32,7 @@ Options:
   -C, --cwd <dir>    work in another folder
       --models       list models from every connected provider
       --status       show connected providers
+  -c, --continue     continue the last session in this folder
   -v, --version      print the version
   -h, --help         show this help
 
@@ -52,10 +54,11 @@ interface Args {
   status: boolean;
   help: boolean;
   version: boolean;
+  continue: boolean;
 }
 
 export function parseArgs(argv: string[]): Args {
-  const a: Args = { yes: false, cwd: process.cwd(), prompt: '', models: false, status: false, help: false, version: false };
+  const a: Args = { yes: false, cwd: process.cwd(), prompt: '', models: false, status: false, help: false, version: false, continue: false };
   const rest: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const x = argv[i]!;
@@ -66,6 +69,7 @@ export function parseArgs(argv: string[]): Args {
     else if (x === '--status') a.status = true;
     else if (x === '-h' || x === '--help') a.help = true;
     else if (x === '-v' || x === '--version') a.version = true;
+    else if (x === '-c' || x === '--continue') a.continue = true;
     else rest.push(x);
   }
   a.prompt = rest.join(' ').trim();
@@ -160,7 +164,10 @@ async function main() {
     return;
   }
 
-  const model = await pickModel(providers, args.model);
+  // -c: pick up where the last session in this folder left off (its model too, unless -m says otherwise).
+  const last = args.continue ? listSessions(args.cwd)[0] : undefined;
+  if (args.continue && !last) console.error(dim('No earlier session in this folder; starting a new one.'));
+  const model = await pickModel(providers, args.model ?? last?.model);
   const piped = !process.stdin.isTTY ? (await readPiped(args.prompt ? 300 : Infinity)).trim() : '';
   if (args.prompt || piped || !process.stdout.isTTY) {
     if (!args.prompt && !piped) return void console.error('Nothing to do: pass a task, e.g. zer0 "add a README".');
@@ -169,7 +176,7 @@ async function main() {
       process.exitCode = 1;
       return;
     }
-    const session: Session = { messages: [{ role: 'system', content: systemPrompt(args.cwd) }], model, trusted: new Set(), autoApprove: args.yes, usage: { input: 0, output: 0 } };
+    const session: Session = { messages: last?.messages ?? [{ role: 'system', content: systemPrompt(args.cwd) }], model, trusted: new Set(), autoApprove: args.yes, usage: { input: 0, output: 0 } };
     return runOnce(providers, session, args.cwd, [args.prompt, piped].filter(Boolean).join('\n\n'));
   }
 
@@ -181,7 +188,7 @@ async function main() {
     return;
   }
   const { startTui } = await import('./tui');
-  await startTui({ providers, tools: createTools(args.cwd), cwd: args.cwd, version, model, autoApprove: args.yes, project: projectInstructions(args.cwd)?.file ?? null });
+  await startTui({ providers, tools: createTools(args.cwd), cwd: args.cwd, version, model, autoApprove: args.yes, project: projectInstructions(args.cwd)?.file ?? null, resume: last });
 }
 
 void main();

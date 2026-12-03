@@ -3,7 +3,7 @@ import { relative, resolve, sep } from 'node:path';
 import { Box, render, Static, Text, useApp, useInput, usePaste, useStdout } from 'ink';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { listAllModels, listModels } from './api';
-import { runTurn, systemPrompt, type Approval, type Session } from './agent';
+import { compact, runTurn, systemPrompt, type Approval, type Session } from './agent';
 import { loadProviders, PRESETS, presetConnection, route, saveKey, saveState, type Provider } from './config';
 import { diffLines, entryLines, markdownLines, pad, stepTitle, style, theme, welcomeLines } from './render';
 import { backspace, cleanPaste, del, deleteWordLeft, end, home, insert, killToEnd, killToStart, left, right, vertical, wordLeft, wordRight } from './editor';
@@ -32,6 +32,8 @@ export interface TuiOptions {
   tools: Tool[];
   cwd: string;
   version: string;
+  /** A session to continue (zer0 -c). */
+  resume?: SavedSession;
   /** null: nothing chosen yet, so the app opens the model (or connect) dialog first. */
   model: string | null;
   autoApprove: boolean;
@@ -65,7 +67,7 @@ export function App(opts: TuiOptions) {
   const { cols, rows } = useSize();
 
   // --- session -------------------------------------------------------------------------------
-  const [saved, setSaved] = useState<SavedSession>(() => newSession(cwd, opts.model ?? '', systemPrompt(cwd)));
+  const [saved, setSaved] = useState<SavedSession>(() => (opts.resume ? { ...opts.resume, model: opts.model ?? opts.resume.model } : newSession(cwd, opts.model ?? '', systemPrompt(cwd))));
   const [, bump] = useState(0);
   const refresh = () => bump((n) => n + 1);
   const trusted = useRef(new Set<string>());
@@ -257,6 +259,24 @@ export function App(opts: TuiOptions) {
     notes.current.push(`(I undid your last change to ${rel}; it is back to how it was before.)`);
   }
 
+  async function doCompact() {
+    if (busy) return say('Wait for zer0 to finish first');
+    if (saved.messages.length < 4) return say('Nothing to compact yet');
+    const ctrl = new AbortController();
+    abort.current = ctrl;
+    setBusy({ since: Date.now(), label: 'Compacting the conversation' });
+    try {
+      const summary = await compact(providers, agentSession(), ctrl.signal);
+      add({ kind: 'info', text: `Compacted: the conversation now continues from a ${summary.split(/\s+/).length}-word summary.` });
+      persist();
+    } catch (err) {
+      if (!ctrl.signal.aborted) add({ kind: 'error', text: `Couldn't compact: ${(err as Error).message}` });
+    } finally {
+      abort.current = null;
+      setBusy(null);
+    }
+  }
+
   const startNew = () => {
     persist();
     if (abort.current) abort.current.abort();
@@ -425,6 +445,31 @@ export function App(opts: TuiOptions) {
     { name: '/undo', hint: "undo zer0's last file change", run: undoLast },
     { name: '/auto', hint: 'toggle auto-approve', run: toggleAuto },
     { name: '/clear', hint: 'clear the conversation (same session)', run: () => { saved.entries = []; saved.messages = saved.messages.slice(0, 1); refresh(); } },
+    { name: '/compact', hint: 'summarise the conversation to free up context', run: () => void doCompact() },
+    {
+      name: '/init',
+      hint: 'write ZER0.md describing this project',
+      run: () =>
+        void ask(
+          'Explore this project (list files; read the README, package or build files and main entry points), then write ZER0.md at the project root: what the project is, how it is organised (key folders and files), how to build, run and test it, conventions to follow, and anything a new contributor must know. Keep it under 80 lines. If ZER0.md, AGENTS.md or CLAUDE.md already exists, improve that file instead.',
+        ),
+    },
+    {
+      name: '/review',
+      hint: 'review my uncommitted changes',
+      run: () =>
+        void ask(
+          'Review my uncommitted changes: run git status, git diff and git diff --cached. Point out bugs, risky changes, missing tests and unclear code, most serious first, with file:line. Do not change any files.',
+        ),
+    },
+    {
+      name: '/commit',
+      hint: 'commit my changes with a good message',
+      run: () =>
+        void ask(
+          'Look at the uncommitted changes (git status, git diff, git diff --cached), stage the files that belong to this change, and commit with a clear message: a short summary line, then details if useful. Do not push.',
+        ),
+    },
     { name: '/help', hint: 'keys and commands', run: openHelp },
     { name: '/exit', hint: 'quit', run: () => exit() },
   ];

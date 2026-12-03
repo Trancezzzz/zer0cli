@@ -50,17 +50,12 @@ export async function chat(
   on: { text?: (t: string) => void; reasoning?: (t: string) => void },
   signal: AbortSignal,
 ): Promise<Turn> {
-  const res = await fetch(`${conn.baseUrl}/chat/completions`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', ...authHeaders(conn) },
-    body: JSON.stringify({ ...req, stream: true, stream_options: { include_usage: true }, ...(req.tools?.length && { tools: req.tools }) }),
-    signal,
-  });
+  const res = await post(conn, JSON.stringify({ ...req, stream: true, stream_options: { include_usage: true }, ...(req.tools?.length && { tools: req.tools }) }), signal);
   if (!res.ok || !res.body) {
     const body = await res.text().catch(() => '');
     // Some local models can't use tools (Ollama says "does not support tools"): answer without them.
-    if (res.status === 400 && req.tools?.length && /tool/i.test(body)) return chat(conn, { ...req, tools: undefined }, on, signal);
-    throw new Error(`${res.status} ${res.statusText}: ${body.slice(0, 400)}`);
+    if (res.status === 400 && req.tools?.length && /tool/i.test(body) && !/context|too long|maximum/i.test(body)) return chat(conn, { ...req, tools: undefined }, on, signal);
+    throw new Error(explainHttp(res.status, body, req.model));
   }
   const turn: Turn = { text: '', toolCalls: [], finish: null };
   for await (const data of sseEvents(res.body)) {
@@ -90,6 +85,64 @@ export async function chat(
   return turn;
 }
 
+/** Rate limits, overload and server hiccups are worth retrying; anything else isn't. */
+const RETRYABLE = new Set([408, 409, 425, 429, 500, 502, 503, 504, 529]);
+
+const sleep = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    const t = setTimeout(resolve, ms);
+    signal.addEventListener('abort', () => (clearTimeout(t), reject(signal.reason as Error)), { once: true });
+  });
+
+/** POST to chat/completions, retrying network failures and temporary errors (honouring retry-after). */
+async function post(conn: Connection, body: string, signal: AbortSignal): Promise<Response> {
+  for (let attempt = 0; ; attempt++) {
+    let res: Response;
+    try {
+      res = await fetch(`${conn.baseUrl}/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json', ...authHeaders(conn) }, body, signal });
+    } catch (err) {
+      if (signal.aborted) throw err;
+      if (attempt < 2) {
+        await sleep(800 * 2 ** attempt, signal);
+        continue;
+      }
+      throw new Error(unreachable(conn.baseUrl, err), { cause: err });
+    }
+    if (RETRYABLE.has(res.status) && attempt < 3) {
+      const after = Number(res.headers.get('retry-after'));
+      await res.body?.cancel().catch(() => {});
+      await sleep(after > 0 ? Math.min(after * 1000, 30_000) : 1000 * 2 ** attempt, signal);
+      continue;
+    }
+    return res;
+  }
+}
+
+/** "fetch failed" → what to do about it. */
+export function unreachable(baseUrl: string, err: unknown): string {
+  const local = /\/\/(127\.0\.0\.1|localhost|\[::1\])[:/]/.test(baseUrl);
+  const cause = String((err as { cause?: { code?: string } })?.cause?.code ?? (err as Error)?.message ?? err);
+  return local
+    ? `Couldn't reach ${baseUrl} (${cause}). Is that server (Ollama, LM Studio…) running? Start it, or pick another model with /models.`
+    : `Couldn't reach ${baseUrl} (${cause}). Check your internet connection, then try again.`;
+}
+
+/** Provider errors in plain words, with the provider's own message kept for detail. */
+export function explainHttp(status: number, body: string, model: string): string {
+  let detail = body.slice(0, 300);
+  try {
+    const j = JSON.parse(body) as { error?: { message?: string } | string; message?: string };
+    detail = (typeof j.error === 'string' ? j.error : j.error?.message) ?? j.message ?? detail;
+  } catch {
+    /* not JSON */
+  }
+  if (status === 401 || status === 403) return `The API key was rejected (${status}). Reconnect the provider with /connect. ${detail}`.trim();
+  if (status === 404) return `The model "${model}" wasn't found (${status}). Pick another with /models. ${detail}`.trim();
+  if (/context|too long|maximum.*tokens|token limit/i.test(detail)) return `The conversation is too long for this model. Use /compact or /new, or a model with a bigger context. (${detail})`;
+  if (RETRYABLE.has(status)) return `The provider is busy or having trouble (${status}) and kept failing after retries. Try again in a moment. ${detail}`.trim();
+  return `${status}: ${detail}`;
+}
+
 const authHeaders = (conn: Connection): Record<string, string> => ({ ...(conn.apiKey && { authorization: `Bearer ${conn.apiKey}` }), ...conn.headers });
 
 export async function listModels(conn: Connection, signal?: AbortSignal): Promise<string[]> {
@@ -109,7 +162,7 @@ export async function listAllModels(providers: Provider[], timeoutMs = 8000): Pr
         return { models: ids.filter((id) => !/embed|whisper|tts|dall-e|moderation|image|audio|transcribe/i.test(id)).map((id) => `${p.id}/${id}`) };
       } catch (err) {
         // A local server that isn't running is normal, not an error worth showing.
-        return p.source === 'local' ? { models: [] } : { models: [], error: { provider: p, message: (err as Error).message } };
+        return p.source === 'local' || p.source === 'zer0bot' ? { models: [] } : { models: [], error: { provider: p, message: (err as Error).message } };
       }
     }),
   );

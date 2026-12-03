@@ -1,59 +1,67 @@
 # zer0
 
-A coding agent in your terminal, in the style of opencode and Claude Code. It reads, edits and
-runs code in your project with any model connected in zer0bot (cloud or local), through zer0bot's
-local API server.
+A coding agent in your terminal, in the spirit of Claude Code and opencode. It reads, edits and
+runs code in your project with any model: cloud providers with your own key, models you downloaded
+in zer0bot (run on this computer, offline), or a local server like Ollama.
 
 ## Install
 
-zer0bot → Settings → General → Local API server → **Install the zer0 command** (the Local API
-server must be on). No separate Node.js is needed: the command runs with zer0bot's own executable.
+zer0bot → Settings → General → Local API server → **Install the zer0 command**. Node.js is used
+when installed (needed for the interactive app); zer0bot's runtime runs one-off tasks without it.
 
-## The app
+## Connect a model
 
-Run `zer0` in a project folder. It opens full screen: the conversation, a sidebar (model, agent,
-context, changed files, always-allowed tools) on wide terminals, and the prompt at the bottom.
+Run `zer0`. With nothing connected it opens **Connect a provider**: pick one (Anthropic, OpenAI,
+OpenRouter, Gemini, xAI, Groq, Mistral, DeepSeek, Together, Fireworks), paste a key, pick a model.
+Keys in the environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …) are used automatically.
 
-| Key | |
-|---|---|
-| `enter` | send (while zer0 works: queue the message) |
-| `alt+enter`, `\` then `enter` | new line |
-| `tab` | switch **Build** (edits and runs) / **Plan** (read-only, proposes a plan first) |
-| `@path` | attach a file (suggestions as you type) |
-| `!command` | run a shell command; its output goes into the conversation |
-| `/` | commands: `/new`, `/sessions`, `/models`, `/agent`, `/undo`, `/auto`, `/clear`, `/help`, `/exit` |
-| `ctrl+p` | command palette |
-| `ctrl+x` then `m` / `l` / `n` / `u` / `a` / `h` | model · sessions · new session · undo last change · auto-approve · keys |
-| `pgup` / `pgdn` | scroll |
-| `esc` | interrupt zer0 · close a dialog · clear the prompt |
-| `ctrl+c` twice | quit |
+Local models need no key:
 
-Sessions are saved and can be reopened (`ctrl+x l`). File edits show as diffs and can be undone
-one by one (`ctrl+x u`).
+- models downloaded in zer0bot appear as `local/…` and run inside zer0 (zer0bot need not be open);
+- Ollama, LM Studio, llama.cpp/LocalAI, Jan, KoboldCpp and vLLM are found when running;
+- `/connect` → "Local or custom server (URL)…" adds any OpenAI-compatible server.
 
-## One-off and scripts
+## Use
 
 ```sh
-zer0 "fix the failing test"                   # one task, plain output
+cd my-project
+zer0                              # interactive
+zer0 -c                           # continue the last session in this folder
+zer0 "fix the failing test"       # one task, plain output
 git diff | zer0 "write a commit message"
 zer0 -m anthropic/claude-sonnet-5-5 "review src/"
 ```
 
-| Option | |
+| Key | |
 |---|---|
-| `-m, --model <id>` | model (`provider/model`, see `--models`) |
-| `-y, --yes` | don't ask before editing files or running commands |
-| `-C, --cwd <dir>` | work in another folder |
-| `--models`, `--status` | list models, show the connection |
+| `enter` | send (while zer0 works: queue it) |
+| `shift/alt+enter`, `ctrl+j` | new line |
+| `tab` | **Build** (edits and runs) / **Plan** (read-only, proposes a plan first) |
+| `@path`, `!command` | attach a file · run a shell command |
+| `ctrl+p` | command palette |
+| `ctrl+x` then `m` / `c` / `l` / `n` / `u` / `a` | models · connect · sessions · new · undo · auto-approve |
+| `ctrl+←/→`, `home/end`, `ctrl+w/u/k` | move and delete by word / line |
+| `esc` | interrupt · close · clear |
+| `ctrl+c` twice | quit |
 
-## Tools and approvals
+Commands: `/init` (write ZER0.md), `/review` (review uncommitted changes), `/commit`, `/compact`
+(summarise to free context), `/models`, `/connect`, `/sessions`, `/new`, `/undo`, `/auto`, `/help`.
 
-`read_file`, `list_files` and `search` run freely inside the project folder. `edit_file`,
-`write_file`, `run_command` and anything outside the folder ask first: yes, always (this session)
-or no. Piped without `--yes`, changes are declined. Project instructions are read from `ZER0.md`,
-`AGENTS.md` or `CLAUDE.md`.
+## Tools and safety
 
-## Other servers
+`read_file`, `list_files`, `search` (respects .gitignore; uses ripgrep when installed) and
+`todo_write` run freely inside the project. `edit_file`, `write_file`, `run_command` (Git Bash or
+PowerShell on Windows), `fetch_url` and anything outside the folder ask first: yes, always (this
+session) or no. Every file change can be undone (`ctrl+x u`). Commands get no keyboard input, so a
+prompt fails at once instead of hanging.
 
-Set `ZER0_BASE_URL` (and `ZER0_API_KEY`, `ZER0_MODEL`) to use any OpenAI-compatible server
-directly. Without zer0bot or those, `OPENAI_API_KEY` or a local Ollama is used.
+Long sessions are trimmed to fit the model's context automatically (old tool output first); `/compact`
+does it with a summary. Temporary provider errors (rate limits, overload) are retried.
+
+Project instructions are read from `ZER0.md`, `AGENTS.md` or `CLAUDE.md`.
+
+## Settings
+
+Saved keys, sessions and the last model live in `%APPDATA%\zer0` (Windows), `~/Library/Application
+Support/zer0` (macOS) or `~/.config/zer0` (Linux). `ZER0_BASE_URL` / `ZER0_API_KEY` / `ZER0_MODEL`
+point zer0 at any OpenAI-compatible server; `ZER0_CONTEXT_CHARS` overrides the context budget.

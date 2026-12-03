@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { platform, release } from 'node:os';
 import { join } from 'node:path';
 import { chat, type Message } from './api';
+import { contextBudget, fitContext } from './context';
 import { runLocal } from './local-worker';
 import { route, type Provider } from './config';
 import { shell, type Tool, type ToolResult } from './tools';
@@ -64,8 +65,12 @@ export async function runTurn(providers: Provider[], session: Session, tools: To
   if (!target) throw new Error(`No connected provider for "${session.model}". Pick a model (/models) or connect a provider (/connect).`);
   session.messages.push({ role: 'user', content: input });
   const byName = new Map(tools.map((t) => [t.spec.function.name, t]));
+  const budget = contextBudget(target.provider.kind);
+  let lastCall = '';
+  let repeats = 0;
   for (let step = 0; step < maxSteps; step++) {
-    const req = { messages: session.messages, tools: tools.map((t) => t.spec) };
+    // Only what is sent is trimmed to fit; the session keeps the full history.
+    const req = { messages: fitContext(session.messages, budget), tools: tools.map((t) => t.spec) };
     const turn =
       target.provider.kind === 'gguf'
         ? await runLocal(target.model, req, { text: io.text, reasoning: io.reasoning, status: io.status }, signal)
@@ -90,6 +95,14 @@ export async function runTurn(providers: Provider[], session: Session, tools: To
           continue;
         }
         const name = call.function.name;
+        // A model stuck repeating the identical call gets told instead of looping until the step limit.
+        const signature = `${name} ${JSON.stringify(args)}`;
+        repeats = signature === lastCall ? repeats + 1 : 1;
+        lastCall = signature;
+        if (repeats >= 3) {
+          session.messages.push({ role: 'tool', tool_call_id: call.id, content: 'You have made this exact call 3 times in a row. It will not give a different result: change approach, or answer the user with what you have.' });
+          continue;
+        }
         const description = tool.describe(args);
         const needsAsk = tool.risk(args) === 'change' && !session.autoApprove && !session.trusted.has(name);
         const decision: Approval = needsAsk ? await io.approve(name, description, args) : 'yes';
@@ -110,4 +123,25 @@ export async function runTurn(providers: Provider[], session: Session, tools: To
     }
   }
   io.text(`\n(Stopped after ${maxSteps} steps. Say "continue" to keep going.)\n`);
+}
+
+/**
+ * /compact: the model summarises the conversation so far (no tools), and the session continues from
+ * that summary instead of the full history. Frees context on long sessions.
+ */
+export async function compact(providers: Provider[], session: Session, signal: AbortSignal): Promise<string> {
+  const target = route(providers, session.model);
+  if (!target) throw new Error(`No connected provider for "${session.model}".`);
+  const ask: Message = {
+    role: 'user',
+    content:
+      'Summarise this conversation so it can continue without the full history: the goal, what has been done (files changed and how), decisions made, open problems, and the next steps. Be specific: paths, names, commands. Plain text, under 300 words.',
+  };
+  const req = { messages: fitContext([...session.messages, ask], contextBudget(target.provider.kind)) };
+  const turn =
+    target.provider.kind === 'gguf' ? await runLocal(target.model, req, {}, signal) : await chat(target.provider, { model: target.model, ...req }, {}, signal);
+  const summary = turn.text.trim();
+  if (!summary) throw new Error('The model returned an empty summary; nothing was changed.');
+  session.messages.splice(1, session.messages.length - 1, { role: 'user', content: `Summary of our conversation so far:\n\n${summary}` }, { role: 'assistant', content: 'Understood. I will continue from this summary.' });
+  return summary;
 }

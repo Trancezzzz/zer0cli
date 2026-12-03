@@ -138,7 +138,9 @@ export function shell() {
 export function runShell(command: string, cwd: string, signal: AbortSignal, timeoutMs = 120_000): Promise<{ code: number | null; output: string; timedOut: boolean }> {
   const sh = shell();
   return new Promise((done) => {
-    const child = spawn(sh.file, sh.args(command), { cwd, env: process.env, signal, windowsHide: true });
+    // No input: a command that would wait for a prompt (npm init, git commit without -m) fails at once
+    // instead of hanging until the timeout. GIT_TERMINAL_PROMPT stops git asking for passwords.
+    const child = spawn(sh.file, sh.args(command), { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, signal, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     const add = (d: Buffer) => {
       if (out.length < MAX_OUTPUT * 2) out += d.toString();
@@ -365,7 +367,7 @@ export function createTools(root: string): Tool[] {
       type: 'function',
       function: {
         name: 'run_command',
-        description: `Run a shell command with ${shell().name}. It already runs in the project folder, so use paths relative to it${shell().name.includes('bash') ? ' (and forward slashes, never C:\\ backslashes)' : ''}. Use it to build, test, run scripts, use git and install packages. Returns exit code and output.`,
+        description: `Run a shell command with ${shell().name}. It already runs in the project folder, so use paths relative to it${shell().name.includes('bash') ? ' (and forward slashes, never C:\\ backslashes)' : ''}. Use it to build, test, run scripts, use git and install packages. Commands get no keyboard input: pass flags like -y or -m instead of expecting prompts, and don't start servers or watchers that never exit (they hit the timeout). Returns exit code and output.`,
         parameters: { type: 'object', properties: { command: { type: 'string' }, timeout_seconds: { type: 'number', description: 'Default 120, max 1800' } }, required: ['command'] },
       },
     },
