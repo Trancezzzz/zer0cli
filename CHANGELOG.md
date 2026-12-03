@@ -1,5 +1,9 @@
 # What's new in zer0
 
+## 0.25.0
+- **VS Code companion**: `zer0 vscode` installs it. zer0 then sees the file you have open, your selection (so "explain this" or "fix this" means it) and VS Code's errors in that file, and the status bar shows what's open. Ctrl+Esc in VS Code opens zer0 beside your code. Local only, token-protected. Also attached to each release as `zer0-vscode.vsix`.
+- **Docs site**: https://trancezzzz.github.io/zer0cli/, built from this README and changelog.
+
 ## 0.24.0
 - **Local models start instantly after the first time**: the helper that runs downloaded models now stays running between zer0 sessions with the model loaded (the second run of a task went from 18 s to 1 s). It quits by itself after 15 idle minutes; ZER0_KEEP_ALIVE sets the minutes (0: quit with zer0). It only listens on this computer and only answers zer0 (random token).
 - **Local models use their real context size**: up to 32K tokens when the model supports it and memory allows (was a fixed 8K), and zer0 budgets from the size actually loaded, so long sessions compact far less (about 107,000 characters of history instead of 16,000 with Qwen 3.5 4B). ZER0_LOCAL_CONTEXT caps it.

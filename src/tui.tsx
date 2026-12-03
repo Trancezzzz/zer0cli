@@ -15,6 +15,7 @@ import { loadHooks } from './hooks';
 import { bar, clipboardImage, contextUsage, copyToClipboard, rememberNote, sessionMarkdown } from './session-tools';
 import { tmpdir } from 'node:os';
 import { runDoctor } from './doctor';
+import { findIde, ideContext, ideNote, ideStatus, type IdeContext } from './ide';
 import { updateNotice } from './update';
 import { contextBudget } from './context';
 import { withAttachments } from './attach';
@@ -185,6 +186,23 @@ export function App(opts: TuiOptions) {
   }, [cwd, pluginTick, mcpConfigTick]);
   const mcpStatus = (): McpStatus[] => mcpRef.current?.list() ?? [];
   useEffect(() => void projectFiles(cwd).then(setFiles), [cwd]);
+  // VS Code (the zer0 companion): what's open there, for the status bar. Checked every 1.5 s.
+  const [ide, setIde] = useState<IdeContext | null>(null);
+  useEffect(() => {
+    let last = '';
+    const poll = async () => {
+      const link = findIde(cwd);
+      const ctx = link ? await ideContext(link, 500) : null;
+      const key = ctx ? ideStatus(ctx) : '';
+      if (key !== last) {
+        last = key;
+        setIde(ctx);
+      }
+    };
+    void poll();
+    const t = setInterval(() => void poll(), 1500);
+    return () => clearInterval(t);
+  }, [cwd]);
   // Once a day: a newer zer0 is out? (like Claude Code's update notice)
   useEffect(() => void updateNotice(version).then((n) => n && add({ kind: 'info', text: n })), []); // eslint-disable-line react-hooks/exhaustive-deps -- once, on start
   // First run: nothing connected → connect a provider; connected but no model chosen → pick one.
@@ -247,7 +265,11 @@ export function App(opts: TuiOptions) {
     // @path mentions: text files go in as their contents, images as images.
     // [Image #1] placeholders from pasted screenshots become real image attachments.
     const withImages = text.replace(/\[Image #(\d+)\]/g, (m) => (pasted.current.has(m) ? `@${pasted.current.get(m)}` : m));
-    const message = withAttachments([...notes.current, withImages].join('\n\n'), cwd, saved.agent === 'plan' ? PLAN_NOTE : '');
+    // What the user is looking at in VS Code right now (open file, selection, errors), if it's connected.
+    const link = findIde(cwd);
+    const editor = link ? await ideContext(link) : null;
+    const seen = editor ? ideNote(editor, cwd) : null;
+    const message = withAttachments([...notes.current, ...(seen ? [seen] : []), withImages].join('\n\n'), cwd, saved.agent === 'plan' ? PLAN_NOTE : '');
     notes.current = [];
     // A checkpoint: where this turn starts, and every file it changes (for /rewind).
     setScroll(0);
@@ -1314,7 +1336,7 @@ export function App(opts: TuiOptions) {
   const ctxPct = saved.messages.length > 1 ? Math.round((contextUsage(saved.messages).total / contextBudget(route(providers, saved.model)?.provider.kind, process.env, saved.model)) * 100) : 0;
   const ctxText = ctxPct ? ` · ${ctxPct}% context` : '';
   const ctxShown = ctxPct >= 90 ? style.red(`${ctxText} (/compact)`) : ctxPct >= 70 ? style.yellow(ctxText) : style.gray(ctxText);
-  const statusRight = `${style.gray(saved.model || 'no model yet')}${tokens ? style.gray(` · ${tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : tokens} tokens`) : ''}${ctxShown} ${style.gray('·')} ${badge}`;
+  const statusRight = `${ide ? `${style.lavender(`⧉ ${ideStatus(ide)}`)} ${style.gray('·')} ` : ''}${style.gray(saved.model || 'no model yet')}${tokens ? style.gray(` · ${tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : tokens} tokens`) : ''}${ctxShown} ${style.gray('·')} ${badge}`;
 
   const bottom = (
       <Box ref={bottomRef} flexDirection="column" width={width + 2} paddingX={1} flexShrink={0}>

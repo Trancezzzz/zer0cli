@@ -1,0 +1,57 @@
+{
+  "name": "zer0-vscode",
+  "displayName": "zer0",
+  "description": "Connects zer0 (the coding agent in your terminal) to VS Code: it sees your open file, your selection and VS Code's problems. Ctrl+Esc opens zer0.",
+  "version": "0.1.1",
+  "publisher": "zer0",
+  "license": "MIT",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Trancezzzz/zer0cli.git"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "AI",
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "zer0.open",
+        "title": "zer0: Open in terminal"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "zer0.open",
+        "key": "ctrl+escape",
+        "mac": "cmd+escape"
+      }
+    ]
+  },
+  "scripts": {
+    "build": "esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --outfile=dist/extension.js --minify",
+    "package": "pnpm build && vsce package --no-dependencies -o zer0-vscode.vsix",
+    "typecheck": "tsc -p ."
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/vscode": "~1.90.0",
+    "@vscode/vsce": "^3.2.0",
+    "esbuild": "^0.28.2",
+    "typescript": "~6.0.3"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "In a folder you have not trusted, zer0 still sees your open file and selection; opening zer0 in a terminal needs a trusted folder."
+    }
+  }
+}

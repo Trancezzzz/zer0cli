@@ -1,0 +1,10 @@
+# zer0's docs site: built from README.md and CHANGELOG.md by .github/workflows/pages.yml.
+title: zer0
+description: A coding agent in your terminal. Any model, cloud or local.
+markdown: kramdown
+kramdown:
+  input: GFM
+  hard_wrap: false
+defaults:
+  - scope: { path: '' }
+    values: { layout: default }

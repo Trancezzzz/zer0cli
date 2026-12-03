@@ -1,5 +1,9 @@
 packages:
   - .
+  - vscode
 allowBuilds:
   esbuild: true
   node-llama-cpp: false
+  # Only used to publish to the Marketplace (signing, saved login), not to build the .vsix.
+  keytar: false
+  "@vscode/vsce-sign": false

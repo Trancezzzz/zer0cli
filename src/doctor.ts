@@ -6,6 +6,7 @@ import { localModels } from './llama';
 import { canRunLocal } from './local-worker';
 import { shell } from './tools';
 import { searchChain } from './web';
+import { findIde, ideContext, ideStatus } from './ide';
 
 export interface Check {
   label: string;
@@ -69,6 +70,13 @@ export async function runDoctor(providers: Provider[], model: string, cwd: strin
   });
 
   for (const s of mcp) checks.push({ label: `MCP ${s.name}`, ok: s.state === 'connected' ? true : s.state === 'disabled' ? null : false, detail: s.state === 'failed' ? `failed: ${s.error ?? ''}`.slice(0, 120) : s.state });
+  const link = findIde(cwd);
+  const editor = link ? await ideContext(link) : null;
+  checks.push({
+    label: 'VS Code',
+    ok: editor ? true : null,
+    detail: editor ? `connected (${ideStatus(editor)})` : link ? "found, but it isn't answering" : 'not connected: install the zer0 extension (zer0-vscode.vsix from the latest release) and open this folder',
+  });
   const project = projectInstructions(cwd);
   checks.push({ label: 'Instructions', ok: null, detail: project ? `${project.file} (${Math.round(project.text.length / 100) / 10}k characters)` : 'none: /init writes a ZER0.md for this project' });
   if (!cloud.length && !providers.some((p) => p.kind === 'gguf')) checks.push({ label: 'Tip', ok: null, detail: 'No cloud provider: /connect, or start Ollama / LM Studio' });

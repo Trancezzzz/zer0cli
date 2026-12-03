@@ -9,6 +9,7 @@ import { findSession, listSessions } from './sessions';
 import { connectMcp } from './mcp';
 import { runMcpCommand } from './mcp-cli';
 import { update } from './update';
+import { installVscodeExtension } from './ide';
 import { fileURLToPath } from 'node:url';
 import { loadAgents, loadPlugins, loadSkills, pluginCommandDirs, skillTool } from './extensions';
 import { loadCommands, runCustom } from './commands';
@@ -36,6 +37,7 @@ Usage:
   zer0 -m anthropic/claude-sonnet-5-5 …   pick a model (see --models)
   zer0 mcp …                    manage MCP servers (zer0 mcp help)
   zer0 update                   install the latest zer0
+  zer0 vscode                   install the VS Code companion (zer0 sees your open file and selection)
 
 Options:
   -m, --model <id>   model to use (provider/model)
@@ -151,6 +153,7 @@ function readPiped(firstMs: number): Promise<string> {
 async function main() {
   // The background helper that runs downloaded models (started by zer0 itself on zer0bot's runtime).
   if (process.argv.includes('--local-worker')) return serveLocalWorker();
+  if (process.argv[2] === 'vscode') return void (process.exitCode = await installVscodeExtension());
   if (process.argv[2] === 'update' || process.argv[2] === 'upgrade') {
     try {
       await update({ current: version, running: fileURLToPath(import.meta.url) });

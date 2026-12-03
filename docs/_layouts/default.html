@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% if page.title %}{{ page.title }} · {% endif %}{{ site.title }}</title>
+  <meta name="description" content="{{ site.description }}">
+  <style>
+    :root { --bg: #0d0b12; --panel: #14121b; --edge: #3b3452; --text: #e6e2f2; --dusk: #8b84aa; --lavender: #c4b5fd; --violet: #a78bfa; --cyan: #00e5ff; }
+    * { box-sizing: border-box; }
+    html { color-scheme: dark; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.65 Inter, system-ui, -apple-system, "Segoe UI", sans-serif; }
+    a { color: var(--lavender); text-underline-offset: 3px; }
+    a:hover { color: var(--cyan); }
+    a:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; border-radius: 4px; }
+    header { border-bottom: 1px solid var(--edge); background: var(--panel); }
+    nav { max-width: 860px; margin: 0 auto; padding: 14px 24px; display: flex; gap: 22px; align-items: center; }
+    .brand { font-weight: 700; color: var(--lavender); text-decoration: none; font-size: 18px; }
+    .brand b { color: var(--cyan); }
+    nav .links { margin-left: auto; display: flex; gap: 18px; }
+    nav .links a { color: var(--dusk); text-decoration: none; }
+    nav .links a:hover, nav .links a[aria-current] { color: var(--text); }
+    main { max-width: 860px; margin: 0 auto; padding: 32px 24px 80px; }
+    h1, h2, h3 { color: var(--lavender); line-height: 1.25; }
+    h1 { font-size: 34px; margin-top: 8px; }
+    h2 { margin-top: 44px; padding-bottom: 6px; border-bottom: 1px solid var(--edge); }
+    code { font-family: "JetBrains Mono", ui-monospace, Consolas, monospace; font-size: .9em; background: #262038; color: var(--lavender); padding: .1em .35em; border-radius: 5px; }
+    pre { background: var(--panel); border: 1px solid var(--edge); border-radius: 10px; padding: 14px 16px; overflow-x: auto; }
+    pre code { background: none; padding: 0; color: var(--text); }
+    table { border-collapse: collapse; width: 100%; margin: 16px 0; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--edge); vertical-align: top; }
+    th { color: var(--dusk); font-weight: 600; }
+    blockquote { margin: 0; padding: 4px 16px; border-left: 3px solid var(--violet); color: var(--dusk); }
+    img { max-width: 100%; }
+    @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+  </style>
+</head>
+<body>
+  <header>
+    <nav aria-label="Site">
+      <a class="brand" href="{{ '/' | relative_url }}">◆ zer<b>0</b></a>
+      <div class="links">
+        <a href="{{ '/' | relative_url }}"{% if page.url == '/' %} aria-current="page"{% endif %}>Docs</a>
+        <a href="{{ '/changelog/' | relative_url }}"{% if page.url == '/changelog/' %} aria-current="page"{% endif %}>What's new</a>
+        <a href="https://github.com/Trancezzzz/zer0cli">GitHub</a>
+      </div>
+    </nav>
+  </header>
+  <main>
+    {{ content }}
+  </main>
+</body>
+</html>

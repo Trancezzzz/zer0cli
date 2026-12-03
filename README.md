@@ -1,6 +1,6 @@
 # zer0
 
-A coding agent in your terminal, in the spirit of Claude Code and opencode. It reads, edits and
+A coding agent in your terminal, in the spirit of Claude Code and opencode. Docs: https://trancezzzz.github.io/zer0cli/ It reads, edits and
 runs code in your project with any model: cloud providers with your own key, models you downloaded
 in zer0bot (run on this computer, offline), or a local server like Ollama.
 
@@ -174,6 +174,14 @@ server configured but off):
 Their tools show up as `mcp__server__tool` and ask before running, like other tools (permission rules
 apply). The `task` tool lets zer0 hand a self-contained job to a sub-agent with a fresh context; only
 its final answer comes back.
+
+## VS Code
+
+`zer0 vscode` installs the companion extension. With your project folder open in VS Code, zer0 sees
+the file you have open, what you've selected (so "fix this" means your selection) and VS Code's errors
+in that file; the status bar shows `⧉ VS Code · app.ts (5 lines selected)`. Ctrl+Esc in VS Code opens
+zer0 in a terminal beside your code. It all stays on this computer: the extension answers only on
+127.0.0.1 and only to zer0 (with a random token). `/doctor` shows whether it's connected.
 
 ## Custom agents
 

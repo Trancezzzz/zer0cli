@@ -1,0 +1,41 @@
+name: Docs site
+# https://trancezzzz.github.io/zer0cli/ : built from README.md (the docs) and CHANGELOG.md (what's new).
+on:
+  push:
+    branches: [main]
+    paths: [README.md, CHANGELOG.md, docs/**, .github/workflows/pages.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pages from the README and changelog
+        run: |
+          { printf -- '---\ntitle: Docs\npermalink: /\n---\n'; cat README.md; } > docs/index.md
+          { printf -- "---\ntitle: What's new\npermalink: /changelog/\n---\n"; cat CHANGELOG.md; } > docs/changelog.md
+      - uses: actions/configure-pages@v5
+      - uses: actions/jekyll-build-pages@v1
+        with:
+          source: ./docs
+          destination: ./_site
+      - uses: actions/upload-pages-artifact@v3
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
