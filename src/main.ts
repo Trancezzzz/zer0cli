@@ -7,6 +7,9 @@ import { configDir, loadProviders, loadState, PRESETS, route, type Provider } fr
 import { serveLocalWorker } from './local-worker';
 import { listSessions } from './sessions';
 import { connectMcp } from './mcp';
+import { runMcpCommand } from './mcp-cli';
+import { loadPlugins, loadSkills, pluginCommandDirs, skillTool } from './extensions';
+import { loadCommands, runCustom } from './commands';
 import { loadRules } from './permissions';
 import { loadHooks } from './hooks';
 import { createTools } from './tools';
@@ -29,6 +32,7 @@ Usage:
   zer0 "fix the failing test"   do one task and print the result
   git diff | zer0 "write a commit message"
   zer0 -m anthropic/claude-sonnet-5-5 …   pick a model (see --models)
+  zer0 mcp …                    manage MCP servers (zer0 mcp help)
 
 Options:
   -m, --model <id>   model to use (provider/model)
@@ -120,9 +124,10 @@ async function runOnce(providers: Provider[], session: Session, cwd: string, tas
   process.on('SIGINT', () => (ctrl.signal.aborted ? process.exit(130) : ctrl.abort()));
   try {
     const mcp = await connectMcp(cwd);
-    for (const s of mcp.status) if (!s.ok) console.error(dim(`MCP ${s.name} failed: ${s.error}`));
+    for (const s of mcp.status) if (s.state === 'failed') console.error(dim(`MCP ${s.name} failed: ${s.error}`));
     try {
-      await runTurn(providers, session, [...createTools(cwd), ...mcp.tools], task, io, ctrl.signal);
+      const skill = skillTool(loadSkills(cwd));
+      await runTurn(providers, session, [...createTools(cwd), ...(skill ? [skill] : []), ...mcp.tools], task, io, ctrl.signal);
     } finally {
       await mcp.close();
     }
@@ -158,6 +163,7 @@ function readPiped(firstMs: number): Promise<string> {
 async function main() {
   // The background helper that runs downloaded models (started by zer0 itself on zer0bot's runtime).
   if (process.argv.includes('--local-worker')) return serveLocalWorker();
+  if (process.argv[2] === 'mcp') return void (process.exitCode = await runMcpCommand(process.argv.slice(3), process.cwd()));
   const args = parseArgs(process.argv.slice(2));
   if (args.help) return void console.log(HELP);
   if (args.version) return void console.log(version);
@@ -188,7 +194,9 @@ async function main() {
       return;
     }
     const session: Session = { messages: last?.messages ?? [{ role: 'system', content: systemPrompt(args.cwd) }], model, trusted: new Set(), autoApprove: args.yes, usage: { input: 0, output: 0 }, rules: loadRules(args.cwd), hooks: { ...loadHooks(), cwd: args.cwd } };
-    return runOnce(providers, session, args.cwd, withAttachments([args.prompt, piped].filter(Boolean).join('\n\n'), args.cwd));
+    // zer0 "/name args" runs one of your commands (.zer0/commands, plugins…).
+    const prompt = args.prompt.startsWith('/') ? (runCustom(loadCommands(args.cwd, undefined, pluginCommandDirs(loadPlugins())), args.prompt) ?? args.prompt) : args.prompt;
+    return runOnce(providers, session, args.cwd, withAttachments([prompt, piped].filter(Boolean).join('\n\n'), args.cwd));
   }
 
   // The app works with no model yet: it opens the connect / model dialog first.

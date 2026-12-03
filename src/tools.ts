@@ -179,7 +179,7 @@ export function htmlToText(html: string): string {
 }
 
 /** Tools that never change anything (Plan mode). */
-export const READ_ONLY = new Set(['read_file', 'list_files', 'search', 'todo_write', 'fetch_url']);
+export const READ_ONLY = new Set(['read_file', 'list_files', 'search', 'todo_write', 'fetch_url', 'skill']);
 
 export function createTools(root: string): Tool[] {
   const abs = (p: unknown) => resolve(root, String(p ?? '.'));

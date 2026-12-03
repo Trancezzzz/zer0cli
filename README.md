@@ -46,7 +46,7 @@ zer0 -m anthropic/claude-sonnet-5-5 "review src/"
 
 Commands: `/init` (write ZER0.md), `/review` (review uncommitted changes), `/commit`, `/compact`
 (summarise to free context), `/rewind` (undo the whole last turn: files and conversation),
-`/mcp` (connected MCP servers), `/models`, `/connect`, `/sessions`, `/new`, `/undo`, `/auto`, `/help`.
+`/mcp` (manage MCP servers), `/skills`, `/plugins`, `/models`, `/connect`, `/sessions`, `/new`, `/undo`, `/auto`, `/help`.
 
 ## Tools and safety
 
@@ -95,8 +95,20 @@ turn. Each hook has a minute. Hooks are only read from your own settings, never 
 
 ## MCP servers and sub-agents
 
-MCP servers add tools. List them in `.mcp.json` in the project, under `mcpServers` in
-`.zer0/settings.json`, or in your own `settings.json`:
+MCP servers add tools. Add one from a terminal:
+
+```sh
+zer0 mcp add github npx -y @modelcontextprotocol/server-github   # a program (your settings)
+zer0 mcp add --project docs https://example.com/mcp              # a remote server (this folder's .mcp.json)
+zer0 mcp add -e GITHUB_TOKEN=… -H "Authorization: Bearer …" …    # environment variables / headers
+zer0 mcp list                                                    # state and tools of each server
+zer0 mcp disable github   ·   zer0 mcp enable github   ·   zer0 mcp remove github
+```
+
+In the app, `/mcp` lists servers with their state (✓ connected, ✗ failed, ○ off) and lets you
+reconnect, disable, enable, remove or add one. Or write the config yourself: `.mcp.json` in the
+project, `mcpServers` in `.zer0/settings.json`, or your own `settings.json` (`"disabled": true` keeps a
+server configured but off):
 
 ```json
 { "mcpServers": {
@@ -107,6 +119,28 @@ MCP servers add tools. List them in `.mcp.json` in the project, under `mcpServer
 Their tools show up as `mcp__server__tool` and ask before running, like other tools (permission rules
 apply). The `task` tool lets zer0 hand a self-contained job to a sub-agent with a fresh context; only
 its final answer comes back.
+
+## Skills and plugins
+
+A **skill** is a folder with a `SKILL.md`: instructions for one kind of task, with a `name` and a
+`description` in its front matter. zer0 tells the model which skills exist (just the descriptions) and
+the model loads one with the `skill` tool when a task matches, so many skills cost almost no context.
+Skills live in `.zer0/skills/<name>/` or `.claude/skills/<name>/` (the project) and `skills/<name>/` in
+the settings folder (just you). Other files in the folder (templates, checklists) can be read when the
+instructions refer to them. `/skills` switches them on or off.
+
+```markdown
+---
+name: release
+description: How to cut a release of this project
+---
+1. Update CHANGELOG.md …
+```
+
+A **plugin** is a folder in `plugins/` in the settings folder that bundles `commands/*.md`,
+`skills/<name>/SKILL.md` and `.mcp.json`, described by `plugin.json` (`name`, `description`,
+`version`). Claude Code plugins (`.claude-plugin/plugin.json`) work as they are; their hooks aren't
+run. `/plugins` switches them on or off.
 
 Project instructions are read from `ZER0.md`, `AGENTS.md` or `CLAUDE.md`.
 

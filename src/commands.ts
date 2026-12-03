@@ -12,13 +12,13 @@ export interface CustomCommand {
 /**
  * Your own slash commands: each `name.md` file is a prompt run as `/name [arguments]`. Read from
  * `.zer0/commands` (the project), then `.claude/commands` (works with existing ones), then
- * `commands` in zer0's settings folder (just you); the first one with a name wins.
+ * `commands` in zer0's settings folder (just you), then enabled plugins; the first one with a name wins.
  * An optional front matter `description:` becomes the hint; `$ARGUMENTS` is replaced by what you
  * type after the command.
  */
-export function loadCommands(cwd: string, dir = configDir()): CustomCommand[] {
+export function loadCommands(cwd: string, dir = configDir(), pluginDirs: string[] = []): CustomCommand[] {
   const seen = new Map<string, CustomCommand>();
-  for (const folder of [join(cwd, '.zer0', 'commands'), join(cwd, '.claude', 'commands'), join(dir, 'commands')]) {
+  for (const folder of [join(cwd, '.zer0', 'commands'), join(cwd, '.claude', 'commands'), join(dir, 'commands'), ...pluginDirs]) {
     if (!existsSync(folder)) continue;
     for (const file of readdirSync(folder).filter((f) => f.endsWith('.md')).sort()) {
       const name = `/${basename(file, '.md').toLowerCase().replace(/\s+/g, '-')}`;

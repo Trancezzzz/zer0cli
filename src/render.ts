@@ -14,6 +14,10 @@ export const theme = {
   border: '#3A3A42',
   panel: '#1C1C21',
   selected: '#0D3B44',
+  // Panels (model picker, connect, /mcp…): obsidian, near-black volcanic glass with a violet sheen.
+  obsidian: '#14121B',
+  obsidianEdge: '#4A4166',
+  obsidianRow: '#2A2342',
 };
 export const style = {
   bold: sgr(1, 22),
@@ -31,6 +35,11 @@ export const style = {
   string: fg(163, 214, 130),
   number: fg(247, 140, 108),
   panel: bg(28, 28, 33),
+  // Obsidian panel inks: lavender for what's selected or important, dusk tones for the rest.
+  lavender: fg(196, 181, 253),
+  violet: fg(167, 139, 250),
+  dusk: fg(139, 132, 170),
+  ash: fg(110, 104, 138),
   code: bg(22, 22, 26),
   added: bg(18, 52, 33),
   removed: bg(66, 24, 30),

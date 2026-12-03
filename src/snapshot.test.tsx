@@ -151,6 +151,14 @@ describe.runIf(OUT)('design snapshots', () => {
     await t.type('\r', 200);
     await t.type('sk-ant-0123456789', 100);
     save('8-key');
+    await t.type('\x1b', 120);
+    await t.type('/mcp', 80);
+    await t.type('\r', 400);
+    save('9-mcp');
+    await t.type('\x1b', 120);
+    await t.type('/skills', 80);
+    await t.type('\r', 300);
+    save('10-skills');
     app.unmount();
     server.close();
   }, 30_000);

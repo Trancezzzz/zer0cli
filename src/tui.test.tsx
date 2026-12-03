@@ -81,7 +81,6 @@ describe('TUI', () => {
     expect(first).toContain('Anthropic');
     expect(first).toContain('add an API key'); // not-yet-connected providers
     expect(first).toContain('CLOUD');
-    expect(first).toContain('no model yet');
     await t.type('anthro');
     await t.type('\r');
     await t.until('Connect Anthropic');
@@ -90,7 +89,8 @@ describe('TUI', () => {
     expect(typed).not.toContain('sk-ant-secret');
     expect(typed).toContain('console.anthropic.com');
     await t.type('\x1b');
-    await t.until('Try "find and fix');
+    const closed = await t.until('Try "find and fix');
+    expect(closed).toContain('no model yet'); // the prompt and status bar come back once the panel closes
     app.unmount();
   }, 20_000);
 

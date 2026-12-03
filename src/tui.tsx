@@ -1,5 +1,5 @@
 import { rmSync, writeFileSync } from 'node:fs';
-import { relative, sep } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { Box, render, Static, Text, useApp, useInput, usePaste, useStdout } from 'ink';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { listAllModels, listModels } from './api';
@@ -13,7 +13,9 @@ import { loadRules } from './permissions';
 import { loadCommands, runCustom } from './commands';
 import { loadHooks } from './hooks';
 import { withAttachments } from './attach';
-import { connectMcp, type McpStatus } from './mcp';
+import { createMcp, saveMcpServer, type Mcp, type McpStatus } from './mcp';
+import { loadPlugins, loadSkills, pluginCommandDirs, skillTool } from './extensions';
+import { configDir, setDisabled } from './config';
 
 const SPINNER = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢'];
 const PLAN_NOTE =
@@ -121,24 +123,31 @@ export function App(opts: TuiOptions) {
   const lastCtrlC = useRef(0);
   const [flash, setFlash] = useState<string | null>(null);
   const [files, setFiles] = useState<string[]>([]);
-  // MCP servers connect in the background; their tools join once ready.
-  const [mcp, setMcp] = useState<{ tools: Tool[]; status: McpStatus[] }>({ tools: [], status: [] });
+  // Plugins and skills: reloaded when switched on or off (pluginTick / skillTick).
+  const [pluginTick, setPluginTick] = useState(0);
+  const [skillTick, setSkillTick] = useState(0);
+  const plugins = useMemo(() => loadPlugins(), [pluginTick]); // eslint-disable-line react-hooks/exhaustive-deps -- reload on toggle
+  const skills = useMemo(() => loadSkills(cwd, undefined, plugins), [cwd, plugins, skillTick]); // eslint-disable-line react-hooks/exhaustive-deps -- reload on toggle
+  const skillT = useMemo(() => skillTool(skills), [skills]);
+  // MCP servers connect in the background; their tools join once ready. Recreated when servers are
+  // added or removed, or plugins (which can bring servers) change.
+  const [mcpConfigTick, setMcpConfigTick] = useState(0);
+  const [, setMcpTick] = useState(0);
+  const mcpRef = useRef<Mcp | null>(null);
   useEffect(() => {
-    let close: (() => Promise<void>) | null = null;
-    let live = true;
-    void connectMcp(cwd).then((m) => {
-      close = m.close;
-      if (!live) return void m.close();
-      setMcp(m);
-      if (m.status.length)
-        add({ kind: 'info', text: `MCP: ${m.status.map((s) => (s.ok ? `${s.name} (${s.tools} tools)` : `${s.name} failed: ${s.error}`)).join(' · ')}` });
+    const m = createMcp(cwd, { onChange: () => setMcpTick((t) => t + 1) });
+    mcpRef.current = m;
+    void m.start().then(() => {
+      const failed = m.list().filter((x) => x.state === 'failed');
+      if (mcpConfigTick === 0 && failed.length) add({ kind: 'info', text: `MCP: ${failed.map((x) => `${x.name} failed (${x.error})`).join(' · ')}. /mcp to retry.` });
     });
     return () => {
-      live = false;
-      void close?.();
+      mcpRef.current = null;
+      void m.close();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per folder
-  }, [cwd]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reconnect only when the server list changes
+  }, [cwd, pluginTick, mcpConfigTick]);
+  const mcpStatus = (): McpStatus[] => mcpRef.current?.list() ?? [];
   useEffect(() => void projectFiles(cwd).then(setFiles), [cwd]);
   // First run: nothing connected → connect a provider; connected but no model chosen → pick one.
   useEffect(() => {
@@ -215,7 +224,8 @@ export function App(opts: TuiOptions) {
     };
     const session = agentSession();
     // Plan mode: read-only built-ins only (MCP tools can do anything, so they wait for Build).
-    const allowed = saved.agent === 'plan' ? tools.filter((t) => READ_ONLY.has(t.spec.function.name)) : [...tools, ...mcp.tools];
+    const extra = skillT ? [skillT] : [];
+    const allowed = saved.agent === 'plan' ? [...tools.filter((t) => READ_ONLY.has(t.spec.function.name)), ...extra] : [...tools, ...extra, ...(mcpRef.current?.tools() ?? [])];
     try {
       await runTurn(providers, session, allowed, message, {
         text: (t) => {
@@ -561,21 +571,134 @@ export function App(opts: TuiOptions) {
           'Look at the uncommitted changes (git status, git diff, git diff --cached), stage the files that belong to this change, and commit with a clear message: a short summary line, then details if useful. Do not push.',
         ),
     },
-    {
-      name: '/mcp',
-      hint: 'MCP servers and their tools',
-      run: () =>
-        openDialog({
-          title: 'MCP servers',
-          note: mcp.status.length ? undefined : 'None configured. Add servers to .mcp.json in this folder: {"mcpServers": {"name": {"command": "…", "args": []}}}',
-          items: mcp.status.map((s) => ({ label: s.name, icon: s.ok ? '✓' : '○', hint: s.ok ? `${s.tools} tools` : (s.error ?? 'failed'), group: 'Servers', run: () => {} })),
-        }),
-    },
+    { name: '/mcp', hint: 'MCP servers: enable, disable, reconnect, add', run: () => openMcp() },
+    { name: '/skills', hint: 'skills the model can load: switch on or off', run: () => openSkills() },
+    { name: '/plugins', hint: 'plugins (commands, skills, MCP servers): switch on or off', run: () => openPlugins() },
     { name: '/help', hint: 'keys and commands', run: openHelp },
     { name: '/exit', hint: 'quit', run: () => exit() },
   ];
-  // Your own commands (.zer0/commands/*.md …), read once per folder; built-in names win.
-  const custom = useMemo(() => loadCommands(cwd).filter((c) => !COMMANDS.some((b) => b.name === c.name)), [cwd]); // eslint-disable-line react-hooks/exhaustive-deps -- COMMANDS names are fixed
+  // Your own commands (.zer0/commands/*.md, plugins…); built-in names win.
+  const custom = useMemo(() => loadCommands(cwd, undefined, pluginCommandDirs(plugins)).filter((c) => !COMMANDS.some((b) => b.name === c.name)), [cwd, plugins]); // eslint-disable-line react-hooks/exhaustive-deps -- COMMANDS names are fixed
+
+  // --- MCP, skills and plugins panels ---------------------------------------------------------
+  const MCP_ICON: Record<McpStatus['state'], string> = { connected: '✓', failed: '✗', disabled: '○', connecting: '…' };
+  const mcpHint = (x: McpStatus) =>
+    x.state === 'connected' ? `${x.tools.length} tools · ${x.source}` : x.state === 'failed' ? `failed · ${x.error ?? ''}`.slice(0, 60) : x.state === 'disabled' ? `off · ${x.source}` : 'connecting…';
+  function openMcp(at = 0) {
+    const list = mcpStatus();
+    openDialog({
+      title: 'MCP servers',
+      note: list.length ? undefined : 'No servers yet. Add one below, or run zer0 mcp add <name> <command> [args…] in a terminal.',
+      items: [
+        ...list.map((x): DialogItem => ({ label: x.name, icon: MCP_ICON[x.state], hint: mcpHint(x), group: 'Servers', run: () => openMcpServer(x.name) })),
+        { label: 'Add a server', icon: '+', group: ' ', run: addMcp },
+      ],
+    });
+    setDsel(Math.min(at, list.length));
+  }
+  function openMcpServer(name: string) {
+    const m = mcpRef.current;
+    const x = m?.list().find((y) => y.name === name);
+    if (!m || !x) return openMcp();
+    const at = m.list().findIndex((y) => y.name === name);
+    const act = (label: string, work: () => Promise<void>, done: string) => {
+      say(`${label} ${name}…`);
+      void work().then(() => {
+        say(done);
+        openMcpServer(name);
+      });
+    };
+    const removable = x.source === 'yours' || x.source === 'project';
+    openDialog({
+      title: `MCP · ${name}`,
+      note: `${x.transport === 'http' ? 'Remote server' : 'Program'} from ${x.source === 'yours' ? 'your settings' : x.source === 'project' ? 'this project' : x.source}. ${x.state === 'failed' ? `Failed: ${x.error}` : x.state === 'disabled' ? 'Switched off.' : x.state === 'connecting' ? 'Connecting…' : `Connected, ${x.tools.length} tools.`}`,
+      tone: x.state === 'failed' ? 'error' : undefined,
+      items: [
+        ...(x.state !== 'disabled'
+          ? [
+              { label: x.state === 'failed' ? 'Retry' : 'Reconnect', icon: '↻', group: 'Actions', run: () => act('Connecting', () => m.reconnect(name), `${name}: ${m.list().find((y) => y.name === name)?.state ?? 'done'}`) },
+              { label: 'Disable', icon: '○', group: 'Actions', hint: 'keeps it configured', run: () => act('Disabling', () => m.setEnabled(name, false), `${name} is off`) },
+            ]
+          : [{ label: 'Enable', icon: '✓', group: 'Actions', run: () => act('Enabling', () => m.setEnabled(name, true), `${name}: ${m.list().find((y) => y.name === name)?.state ?? 'on'}`) }]),
+        ...(removable
+          ? [{ label: 'Remove', icon: '✗', group: 'Actions', hint: x.source === 'project' ? 'from .mcp.json' : 'from your settings', run: () => {
+              if (!saveMcpServer(name, null, x.source === 'project' ? 'project' : 'user', cwd)) saveMcpServer(name, null, 'project', cwd);
+              setDisabled('mcpDisabled', name, false);
+              setMcpConfigTick((t) => t + 1);
+              say(`Removed ${name}`);
+            } }]
+          : []),
+        { label: 'Back', icon: '←', group: 'Actions', run: () => openMcp(at) },
+        ...x.tools.map((t): DialogItem => ({ label: t, group: 'Tools', run: () => openMcpServer(name) })),
+      ],
+    });
+  }
+  function addMcp() {
+    const ask = (error?: string) =>
+      openDialog({
+        title: 'Add an MCP server',
+        items: [],
+        input: {
+          label: 'name  command [args…] or URL',
+          note: 'e.g.  github npx -y @modelcontextprotocol/server-github    or    docs https://example.com/mcp\nSaved in your settings (all projects). For environment variables or headers use zer0 mcp add.',
+          error,
+          submit: (text) => {
+            const [name, target, ...args] = text.trim().split(/\s+/);
+            if (!name || !target || !/^[\w.-]+$/.test(name)) return ask('Type a name, then the command or URL.');
+            if (mcpStatus().some((y) => y.name === name)) return ask(`There's already a server called ${name}.`);
+            saveMcpServer(name, /^https?:\/\//.test(target) ? { url: target } : { command: target, ...(args.length && { args }) }, 'user', cwd);
+            setDialog(null);
+            setMcpConfigTick((t) => t + 1);
+            say(`Added ${name}; connecting…`);
+          },
+        },
+      });
+    ask();
+  }
+  function openSkills(at = 0) {
+    const list = loadSkills(cwd); // fresh: called again right after a toggle
+    openDialog({
+      title: 'Skills',
+      note: list.length
+        ? 'The model reads a skill only when a task needs it. Enter switches one on or off.'
+        : `No skills yet. A skill is a folder with SKILL.md (name and description in front matter) in .zer0/skills, .claude/skills or ${join(configDir(), 'skills')}.`,
+      items: list.map((k): DialogItem => ({
+        label: k.name,
+        icon: k.enabled ? '✓' : '○',
+        hint: `${k.description}`.slice(0, 50),
+        group: k.source === 'project' ? 'This project' : k.source === 'yours' ? 'Yours' : k.source.replace(/^plugin /, 'Plugin: '),
+        run: () => {
+          setDisabled('skillsDisabled', k.name, k.enabled);
+          setSkillTick((t) => t + 1);
+          say(`${k.name} ${k.enabled ? 'off' : 'on'}`);
+          setTimeout(() => openSkills(list.indexOf(k)), 0);
+        },
+      })),
+    });
+    setDsel(at);
+  }
+  function openPlugins(at = 0) {
+    const list = loadPlugins();
+    openDialog({
+      title: 'Plugins',
+      note: list.length
+        ? 'Plugins bring commands, skills and MCP servers. Enter switches one on or off.'
+        : `No plugins yet. Put plugin folders (commands/, skills/, .mcp.json, plugin.json) in ${join(configDir(), 'plugins')}. Claude Code plugins work too.`,
+      items: list.map((pl): DialogItem => ({
+        label: pl.name,
+        icon: pl.enabled ? '✓' : '○',
+        hint: `${pl.version ? `v${pl.version} · ` : ''}${pl.description}`.slice(0, 50),
+        group: 'Installed',
+        run: () => {
+          setDisabled('pluginsDisabled', pl.name, pl.enabled);
+          setPluginTick((t) => t + 1);
+          say(`${pl.name} ${pl.enabled ? 'off' : 'on'}`);
+          setTimeout(() => openPlugins(list.indexOf(pl)), 0);
+        },
+      })),
+    });
+    setDsel(at);
+  }
   const openPalette = () =>
     openDialog({
       title: 'Commands',
@@ -807,7 +930,7 @@ export function App(opts: TuiOptions) {
           </Box>
         )}
         {approval && <ApprovalView approval={approval} width={width} />}
-        {dialog && <DialogView dialog={dialog} filter={filter} sel={dsel} room={Math.max(3, rows - 12)} width={width} />}
+        {dialog && <DialogView dialog={dialog} filter={filter} sel={dsel} rows={rows} width={width} />}
         {!dialog && !approval && suggestions.length > 0 && (
           <Box flexDirection="column" backgroundColor={theme.panel} paddingX={1} marginTop={1}>
             {suggestions.slice(0, 8).map((s, i) => (
@@ -817,13 +940,18 @@ export function App(opts: TuiOptions) {
             ))}
           </Box>
         )}
-        <Box marginTop={1} borderStyle="round" borderColor={saved.agent === 'plan' ? '#FBBF24' : leader ? theme.accent : theme.border} paddingX={1}>
-          <Prompt value={value} cursor={cursor} busy={!!busy} />
-        </Box>
-        <Box justifyContent="space-between" paddingX={2}>
-          <Text wrap="truncate">{status}</Text>
-          <Text wrap="truncate">{statusRight}</Text>
-        </Box>
+        {/* While a panel is open it takes the keyboard, so the prompt steps aside. */}
+        {!dialog && (
+          <>
+            <Box marginTop={1} borderStyle="round" borderColor={saved.agent === 'plan' ? '#FBBF24' : leader ? theme.accent : theme.border} paddingX={1}>
+              <Prompt value={value} cursor={cursor} busy={!!busy} />
+            </Box>
+            <Box justifyContent="space-between" paddingX={2}>
+              <Text wrap="truncate">{status}</Text>
+              <Text wrap="truncate">{statusRight}</Text>
+            </Box>
+          </>
+        )}
       </Box>
     </>
   );
@@ -900,79 +1028,96 @@ export const filterItems = (items: DialogItem[], filter: string) => {
 function mark(label: string, filter: string, on: boolean): string {
   const q = filter.trim();
   const at = q ? label.toLowerCase().indexOf(q.toLowerCase()) : -1;
-  const paint = on ? style.accent : (s: string) => s;
+  const paint = on ? style.lavender : (s: string) => s;
   if (at < 0) return paint(label);
   return paint(label.slice(0, at)) + style.bold(style.accent(label.slice(at, at + q.length))) + paint(label.slice(at + q.length));
 }
 
-/** A panel (opencode-style) for choosing models, connecting providers, sessions, commands and key entry. */
-function DialogView({ dialog, filter, sel, room, width }: { dialog: NonNullable<Dialog>; filter: string; sel: number; room: number; width: number }) {
-  const w = Math.min(width, 84);
-  const rowW = w - 4;
+/** Footer key hints: keys in lavender, what they do in dusk. */
+const keys = (pairs: [string, string][]) => pairs.map(([k, v]) => `${style.lavender(k)} ${style.ash(v)}`).join(style.ash('  ·  '));
+
+/**
+ * A centred obsidian panel (models, connect, sessions, commands, MCP, skills, plugins, key entry).
+ * zer0 draws inline at the bottom of the terminal, so blank lines under the panel lift it to the
+ * middle of the screen while it's open.
+ */
+function DialogView({ dialog, filter, sel, rows: termRows, width }: { dialog: NonNullable<Dialog>; filter: string; sel: number; rows: number; width: number }) {
+  const w = Math.min(width - 2, 88);
+  const inner = w - 6; // border + padding
   const shown = filterItems(dialog.items, filter);
-  const rows = Math.max(3, Math.min(room, 14));
+  const rows = Math.max(3, Math.min(termRows - 16, 14));
   const start = Math.max(0, Math.min(sel - Math.floor(rows / 2), shown.length - rows));
   const visible = shown.slice(start, start + rows);
-  const note = dialog.note ? (dialog.tone === 'error' ? style.red(dialog.note) : style.gray(dialog.note)) : '';
-  const footer = dialog.input ? 'paste · enter to continue · esc to cancel' : '↑↓ move · enter choose · type to search · esc close';
+  const noteLines = dialog.note ? dialog.note.split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length / inner)), 0) : 0;
+  const headers = visible.filter((it, i) => it.group && it.group !== (visible[i - 1] ?? shown[start - 1])?.group).length;
+  // Rough height: frame, title, note, search, rows, headers, "more" markers, footer.
+  const height = 4 + 1 + noteLines + (dialog.input ? 4 + (dialog.input.note ? 2 : 0) + (dialog.input.error ? 1 : 0) : 3 + Math.max(1, visible.length) + headers + (start > 0 ? 1 : 0) + (start + rows < shown.length ? 1 : 0)) + 2;
+  const below = Math.max(0, Math.floor((termRows - height) / 2) - 1);
+  const footer = dialog.input
+    ? keys([['enter', 'continue'], ['esc', 'cancel']])
+    : keys([['↑↓', 'move'], ['enter', 'choose'], ['type', 'to search'], ['esc', 'close']]);
   return (
-    <Box flexDirection="column" width={w} backgroundColor={theme.panel} paddingX={2} paddingY={1} marginTop={1}>
-      <Box justifyContent="space-between">
-        <Text>
-          {style.accent('▍')}
-          {style.bold(dialog.title)}
-        </Text>
-        <Text>{style.gray(dialog.loading ? 'loading…' : dialog.input ? '' : `${shown.length} ${shown.length === 1 ? 'item' : 'items'}`)}</Text>
-      </Box>
-      {note && <Text wrap="wrap">{note}</Text>}
-      <Text> </Text>
-      {dialog.input ? (
-        <>
-          <Box borderStyle="round" borderColor={dialog.input.error ? '#F87171' : theme.accent} paddingX={1}>
+    <Box flexDirection="column" width={width} alignItems="center" marginTop={1}>
+      <Box flexDirection="column" width={w} borderStyle="round" borderColor={theme.obsidianEdge} backgroundColor={theme.obsidian} paddingX={2} paddingY={1}>
+        <Box justifyContent="space-between">
+          <Text>
+            {style.accent('◆ ')}
+            {style.bold(style.lavender(dialog.title))}
+          </Text>
+          <Text>{style.ash(dialog.loading ? 'loading…' : dialog.input ? '' : `${shown.length} ${shown.length === 1 ? 'item' : 'items'}`)}</Text>
+        </Box>
+        {dialog.note && <Text wrap="wrap">{dialog.tone === 'error' ? style.red(dialog.note) : style.dusk(dialog.note)}</Text>}
+        <Text> </Text>
+        {dialog.input ? (
+          <>
+            <Box borderStyle="round" borderColor={dialog.input.error ? '#F87171' : '#A78BFA'} paddingX={1}>
+              <Text>
+                {style.dusk(`${dialog.input.label}  `)}
+                {/* Secrets show only their length, never their characters. */}
+                {dialog.input.secret ? '•'.repeat(Math.min(filter.length, 48)) : filter}
+                {style.inverse(' ')}
+              </Text>
+            </Box>
+            {dialog.input.error && <Text wrap="wrap">{style.red(dialog.input.error)}</Text>}
+            {dialog.input.note && <Text wrap="wrap">{style.ash(dialog.input.note)}</Text>}
+          </>
+        ) : (
+          <>
             <Text>
-              {style.gray(`${dialog.input.label}  `)}
-              {/* Secrets show only their length, never their characters. */}
-              {dialog.input.secret ? '•'.repeat(Math.min(filter.length, 48)) : filter}
+              {style.violet('⌕ ')}
+              {filter ? style.lavender(filter) : style.ash('Search')}
               {style.inverse(' ')}
             </Text>
-          </Box>
-          {dialog.input.error && <Text wrap="wrap">{style.red(dialog.input.error)}</Text>}
-          {dialog.input.note && <Text wrap="wrap">{style.gray(dialog.input.note)}</Text>}
-        </>
-      ) : (
-        <>
-          <Text>
-            {style.accent('⌕ ')}
-            {filter || style.gray('Search')}
-            {style.inverse(' ')}
-          </Text>
-          <Text> </Text>
-          {dialog.loading && <Text>{style.gray('Loading…')}</Text>}
-          {!dialog.loading && !shown.length && <Text>{style.gray(filter ? `Nothing matches "${filter}".` : 'Nothing here.')}</Text>}
-          {start > 0 && <Text>{style.gray(`  ↑ ${start} more`)}</Text>}
-          {visible.map((item, i) => {
-            const on = start + i === sel;
-            const prev = visible[i - 1] ?? shown[start - 1];
-            const header = item.group && item.group !== prev?.group ? item.group : null;
-            const icon = item.icon ? `${item.icon === '●' || item.icon === '✓' ? style.green(item.icon) : style.gray(item.icon)} ` : '  ';
-            const hint = item.hint ? style.gray(item.hint) : '';
-            return (
-              <Box key={`${item.group}-${item.label}-${i}`} flexDirection="column">
-                {header && header.trim() && <Text>{style.gray(style.bold(header.toUpperCase()))}</Text>}
-                {header === ' ' && <Text> </Text>}
-                <Text wrap="truncate" backgroundColor={on ? theme.selected : undefined}>
-                  {pad(`${on ? style.accent('❯') : ' '} ${icon}${mark(item.label, filter, on)}`, rowW - (item.hint ? item.hint.length + 1 : 0))}
-                  {hint}
-                  {item.hint ? ' ' : ''}
-                </Text>
-              </Box>
-            );
-          })}
-          {start + rows < shown.length && <Text>{style.gray(`  ↓ ${shown.length - start - rows} more`)}</Text>}
-        </>
-      )}
-      <Text> </Text>
-      <Text>{style.gray(footer)}</Text>
+            <Text> </Text>
+            {dialog.loading && <Text>{style.dusk('Loading…')}</Text>}
+            {!dialog.loading && !shown.length && <Text>{style.dusk(filter ? `Nothing matches "${filter}".` : 'Nothing here.')}</Text>}
+            {start > 0 && <Text>{style.ash(`  ↑ ${start} more`)}</Text>}
+            {visible.map((item, i) => {
+              const on = start + i === sel;
+              const prev = visible[i - 1] ?? shown[start - 1];
+              const header = item.group && item.group !== prev?.group ? item.group : null;
+              const ok = item.icon === '●' || item.icon === '✓';
+              const icon = item.icon ? `${ok ? style.green(item.icon) : item.icon === '✗' ? style.red(item.icon) : on ? style.violet(item.icon) : style.ash(item.icon)} ` : '  ';
+              const hint = item.hint ? (on ? style.dusk(item.hint) : style.ash(item.hint)) : '';
+              return (
+                <Box key={`${item.group}-${item.label}-${i}`} flexDirection="column">
+                  {header && header.trim() && <Text>{style.dusk(style.bold(header.toUpperCase()))}</Text>}
+                  {header === ' ' && <Text> </Text>}
+                  <Text wrap="truncate" backgroundColor={on ? theme.obsidianRow : undefined}>
+                    {pad(`${on ? style.violet('▌') : ' '}${icon}${on ? style.bold(mark(item.label, filter, true)) : mark(item.label, filter, false)}`, inner - (item.hint ? Math.min(item.hint.length, inner - 12) + 1 : 0))}
+                    {hint}
+                    {item.hint ? ' ' : ''}
+                  </Text>
+                </Box>
+              );
+            })}
+            {start + rows < shown.length && <Text>{style.ash(`  ↓ ${shown.length - start - rows} more`)}</Text>}
+          </>
+        )}
+        <Text> </Text>
+        <Text wrap="truncate">{footer}</Text>
+      </Box>
+      {below > 0 && <Box height={below} />}
     </Box>
   );
 }

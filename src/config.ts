@@ -100,6 +100,18 @@ export interface State {
   /** Recently used models, newest first (shown first in the model picker). */
   recent?: string[];
   serverUrl?: string;
+  /** Names switched off in /mcp, /skills and /plugins (they stay configured). */
+  mcpDisabled?: string[];
+  skillsDisabled?: string[];
+  pluginsDisabled?: string[];
+}
+
+/** Turns a name on or off in one of the state's disabled lists. */
+export function setDisabled(key: 'mcpDisabled' | 'skillsDisabled' | 'pluginsDisabled', name: string, disabled: boolean, dir = configDir()) {
+  const list = new Set(loadState(dir)[key] ?? []);
+  if (disabled) list.add(name);
+  else list.delete(name);
+  saveState({ [key]: [...list].sort() }, dir);
 }
 export const loadState = (dir = configDir()) => readJson<State>(join(dir, 'state.json'), {});
 export function saveState(state: State, dir = configDir()) {
