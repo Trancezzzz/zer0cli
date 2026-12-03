@@ -206,7 +206,7 @@ async function main() {
       process.exitCode = 1;
       return;
     }
-    const session: Session = { messages: last?.messages ?? [{ role: 'system', content: systemPrompt(args.cwd) }], model, trusted: new Set(), autoApprove: args.yes, usage: { input: 0, output: 0 }, rules: loadRules(args.cwd), hooks: { ...loadHooks(), cwd: args.cwd } };
+    const session: Session = { messages: last?.messages ?? [{ role: 'system', content: systemPrompt(args.cwd) }], model, trusted: new Set(), autoApprove: args.yes, usage: { input: 0, output: 0 }, rules: loadRules(args.cwd), hooks: { ...loadHooks(), cwd: args.cwd }, cwd: args.cwd };
     // zer0 "/name args" runs one of your commands (.zer0/commands, plugins…).
     const prompt = args.prompt.startsWith('/') ? (runCustom(loadCommands(args.cwd, undefined, pluginCommandDirs(loadPlugins())), args.prompt) ?? args.prompt) : args.prompt;
     return runOnce(providers, session, args.cwd, withAttachments([prompt, piped].filter(Boolean).join('\n\n'), args.cwd));

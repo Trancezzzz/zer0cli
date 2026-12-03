@@ -103,7 +103,7 @@ export function App(opts: TuiOptions) {
   const trusted = useRef(new Set<string>());
   const [autoApprove, setAutoApprove] = useState(opts.autoApprove);
   // Rules are re-read each turn, so edits to .zer0/settings.json apply at once.
-  const agentSession = (): Session => ({ messages: saved.messages, model: saved.model, trusted: trusted.current, autoApprove, usage: saved.usage, rules: loadRules(cwd), hooks: { ...loadHooks(), cwd } });
+  const agentSession = (): Session => ({ messages: saved.messages, model: saved.model, trusted: trusted.current, autoApprove, usage: saved.usage, rules: loadRules(cwd), hooks: { ...loadHooks(), cwd }, cwd });
   const add = (e: Entry) => {
     saved.entries.push(e);
     refresh();

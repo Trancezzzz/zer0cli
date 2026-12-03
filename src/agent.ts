@@ -6,6 +6,7 @@ import { contextBudget, fitContext } from './context';
 import { runLocal } from './local-worker';
 import { ruleFor, type Rules } from './permissions';
 import { runHooks, type Hooks } from './hooks';
+import { verifyChanges } from './verify';
 import { route, type Provider } from './config';
 import { READ_ONLY, shell, type Tool, type ToolResult } from './tools';
 
@@ -16,6 +17,41 @@ export function projectInstructions(root: string): { file: string; text: string 
     if (existsSync(p)) return { file, text: readFileSync(p, 'utf8').slice(0, 30_000) };
   }
   return null;
+}
+
+/**
+ * What kind of project this is, read from its files (not guessed): language, package manager, the scripts
+ * it defines. Lets the model run the right commands instead of inventing them.
+ */
+export function projectFacts(root: string): string[] {
+  const facts: string[] = [];
+  type Pkg = { type?: string; scripts?: Record<string, string>; dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+  let pkg: Pkg | null = null;
+  try {
+    pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as Pkg;
+  } catch {
+    /* not a Node project, or no package.json yet */
+  }
+  const deps = { ...pkg?.dependencies, ...pkg?.devDependencies };
+  const ts = existsSync(join(root, 'tsconfig.json')) || 'typescript' in deps;
+  if (pkg) {
+    const pm = existsSync(join(root, 'pnpm-lock.yaml')) ? 'pnpm' : existsSync(join(root, 'yarn.lock')) ? 'yarn' : existsSync(join(root, 'bun.lockb')) || existsSync(join(root, 'bun.lock')) ? 'bun' : 'npm';
+    const tools = ['react', 'vue', 'svelte', 'next', 'vite', 'electron', 'express', 'vitest', 'jest'].filter((d) => d in deps);
+    facts.push(
+      `This project: ${ts ? 'TypeScript' : 'JavaScript'}${pkg.type === 'module' ? ' (ES modules)' : ''}, ${pm}${tools.length ? `, uses ${tools.join(', ')}` : ''}.${existsSync(join(root, 'node_modules')) ? '' : ` Dependencies aren't installed yet (run ${pm} install first).`}`,
+      pkg.scripts && Object.keys(pkg.scripts).length
+        ? `Its scripts (${pm} run <name>): ${Object.entries(pkg.scripts).map(([k, v]) => `${k} = ${v}`).join('; ').slice(0, 600)}.`
+        : 'It defines no scripts in package.json.',
+    );
+  } else if (existsSync(join(root, 'Cargo.toml'))) facts.push('This project: Rust (cargo build, cargo test).');
+  else if (existsSync(join(root, 'go.mod'))) facts.push('This project: Go (go build ./..., go test ./...).');
+  else if (existsSync(join(root, 'pyproject.toml')) || existsSync(join(root, 'requirements.txt'))) facts.push('This project: Python.');
+  else facts.push('No project files here yet (no package.json, Cargo.toml, go.mod or pyproject.toml).');
+  if (ts)
+    facts.push(
+      'TypeScript rules: every import must point at a file that exists (create it first, or don\'t import it); keep types strict (no any, no @ts-ignore to silence errors); match the tsconfig module settings; after changing .ts files run the typecheck (the typecheck script, or npx tsc --noEmit) and fix every error.',
+    );
+  return facts;
 }
 
 export function systemPrompt(root: string, now = new Date()): string {
@@ -35,6 +71,9 @@ export function systemPrompt(root: string, now = new Date()): string {
     "- You have the internet: web_search finds pages (docs, error messages, versions, news, anything current or outside the project) and web_fetch reads one (say what you need in its prompt). Search instead of guessing or saying you can't browse; mention the links you used.",
     '- Carry the task through on your own across many steps. Ask the user only when a wrong guess would waste real effort.',
     '- Never print secrets, never run destructive commands (deleting data, force-pushing, rewriting history) unless the user asked for exactly that.',
+    ...projectFacts(root),
+    '- Code uses straight ASCII quotes (\' and "), never curly ones (‘ ’ “ ”).',
+    '- Never say a task is done until you have checked it works: build, typecheck or test it when the project can. zer0 also checks the files you change before you finish, and sends back what it finds.',
     'How to answer: short and direct. Say what you changed and how you checked it, in a sentence. No em dashes. Use fenced code blocks only for code the user needs to see.',
     '- The user already sees every tool call and file change on screen. Never restate them: no "File created: <path>", no "Content: …", no echoing what you wrote or a list of the steps you took.',
     ...(project ? [`Project instructions (${project.file}):\n${project.text}`] : []),
@@ -69,6 +108,8 @@ export interface Session {
   rules?: Rules;
   /** Your hooks (settings.json), run in `cwd`. */
   hooks?: Hooks & { cwd: string };
+  /** The project folder: files the model changes there are checked before it may finish (ZER0_NO_VERIFY=1 turns it off). */
+  cwd?: string;
 }
 
 /** One user request: model → tools → model … until it answers without tools (or hits the step limit). */
@@ -92,6 +133,8 @@ async function turn(providers: Provider[], session: Session, baseTools: Tool[], 
   const budget = contextBudget(target.provider.kind);
   let lastCall = '';
   let repeats = 0;
+  const changed = new Set<string>(); // files changed this turn, checked before the model may finish
+  let checks = 0;
   for (let step = 0; step < maxSteps; step++) {
     // Only what is sent is trimmed to fit; the session keeps the full history.
     const req = { messages: fitContext(session.messages, budget), tools: tools.map((t) => t.spec) };
@@ -104,7 +147,22 @@ async function turn(providers: Provider[], session: Session, baseTools: Tool[], 
       session.usage.output += turn.usage.completion_tokens;
     }
     session.messages.push({ role: 'assistant', content: turn.text || null, ...(turn.toolCalls.length && { tool_calls: turn.toolCalls }) });
-    if (!turn.toolCalls.length) return;
+    if (!turn.toolCalls.length) {
+      // Before "done" counts: check what this turn changed (small models often finish without building).
+      if (session.cwd && changed.size && checks < 2 && !process.env['ZER0_NO_VERIFY'] && !signal.aborted) {
+        checks++;
+        io.toolStart('verify', 'check the changed files');
+        const v = await verifyChanges(session.cwd, [...changed], signal);
+        io.toolEnd('verify', v.problems
+          ? { content: v.report, isError: true, summary: `${v.problems} problem${v.problems === 1 ? '' : 's'} found · fixing` }
+          : { content: 'No problems.', summary: v.typechecked ? 'no problems (types checked)' : 'no problems' });
+        if (v.problems) {
+          session.messages.push({ role: 'user', content: `zer0 checked the files you changed and found problems. Fix every one (read the file first), then answer. Don't say it's done until they're fixed.\n${v.report}` });
+          continue;
+        }
+      }
+      return;
+    }
     for (const call of turn.toolCalls) {
       const tool = byName.get(call.function.name);
       let result: ToolResult;
@@ -145,6 +203,7 @@ async function turn(providers: Provider[], session: Session, baseTools: Tool[], 
           io.toolStart(name, description);
           try {
             result = await tool.run(args, signal);
+            if (result.changed && !result.isError) changed.add(result.changed.path);
             // afterEdit hooks (formatters, linters): failures go back to the model to fix.
             const h = session.hooks;
             if (h?.afterEdit.length && !result.isError && (name === 'edit_file' || name === 'write_file') && typeof args['path'] === 'string') {
