@@ -1,4 +1,4 @@
-import { rmSync, writeFileSync } from 'node:fs';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { Box, render, Static, Text, useApp, useInput, usePaste, useStdout } from 'ink';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -9,9 +9,11 @@ import { diffLines, entryLines, markdownLines, pad, stepTitle, style, theme, wel
 import { backspace, cleanPaste, del, deleteWordLeft, end, home, insert, killToEnd, killToStart, left, right, vertical, wordLeft, wordRight } from './editor';
 import { listSessions, newSession, saveSession, titleFrom, type Agent, type Entry, type SavedSession } from './sessions';
 import { projectFiles, READ_ONLY, runShell, type Tool } from './tools';
-import { loadRules } from './permissions';
+import { listRules, loadRules, saveRule, suggestRule } from './permissions';
 import { loadCommands, runCustom } from './commands';
 import { loadHooks } from './hooks';
+import { bar, contextUsage, copyToClipboard, sessionMarkdown } from './session-tools';
+import { contextBudget } from './context';
 import { withAttachments } from './attach';
 import { createMcp, saveMcpServer, type Mcp, type McpStatus } from './mcp';
 import { loadPlugins, loadSkills, pluginCommandDirs, skillTool } from './extensions';
@@ -98,7 +100,8 @@ export function App(opts: TuiOptions) {
   const liveRef = useRef('');
   const [busy, setBusy] = useState<{ since: number; label: string } | null>(null);
   const abort = useRef<AbortController | null>(null);
-  const [approval, setApproval] = useState<{ tool: string; description: string; args: Record<string, unknown>; resolve: (a: Approval) => void; sel: number } | null>(null);
+  // typing: the answer to "what should zer0 do instead?" while it's being written.
+  const [approval, setApproval] = useState<{ tool: string; description: string; args: Record<string, unknown>; resolve: (a: Approval) => void; sel: number; rule: string; typing?: string } | null>(null);
   const queue = useRef<string[]>([]);
   const notes = useRef<string[]>([]); // context for the next message (shell output, undo)
   const undo = useRef<{ path: string; before: string | null }[]>([]);
@@ -259,7 +262,16 @@ export function App(opts: TuiOptions) {
         approve: (tool, description, args) =>
           new Promise<Approval>((done) => {
             flushLive();
-            setApproval({ tool, description, args, resolve: done, sel: 0 });
+            const rule = suggestRule(tool, args);
+            // "always allow in this project": saved to .zer0/settings.json, and applies for the rest of this turn too.
+            const resolve = (a: Approval | 'project') => {
+              if (a !== 'project') return done(a);
+              saveRule('allow', rule, 'project', cwd);
+              session.rules = { allow: [...(session.rules?.allow ?? []), rule], deny: session.rules?.deny ?? [] };
+              say(`Saved: always allow ${rule} in this project (/permissions to change)`);
+              done('yes');
+            };
+            setApproval({ tool, description, args, resolve: resolve as (a: Approval) => void, sel: 0, rule });
           }),
       }, ctrl.signal);
     } catch (err) {
@@ -547,6 +559,29 @@ export function App(opts: TuiOptions) {
     { name: '/auto', hint: 'toggle auto-approve', run: toggleAuto },
     { name: '/clear', hint: 'clear the conversation (same session)', run: () => { saved.entries = []; saved.messages = saved.messages.slice(0, 1); refresh(); } },
     { name: '/compact', hint: 'summarise the conversation to free up context', run: () => void doCompact() },
+    { name: '/context', hint: 'how full the context window is, and what fills it', run: () => openContext() },
+    {
+      name: '/copy',
+      hint: "copy zer0's last answer",
+      run: () => {
+        const last = [...saved.entries].reverse().find((e) => e.kind === 'assistant');
+        if (!last || last.kind !== 'assistant') return say('Nothing to copy yet');
+        void copyToClipboard(last.text).then((how) => say(how === 'system' ? 'Copied the last answer' : 'Sent the last answer to the terminal clipboard'));
+      },
+    },
+    {
+      name: '/export',
+      hint: 'save this conversation as Markdown in this folder',
+      run: () => {
+        if (!saved.entries.length) return say('Nothing to export yet');
+        const slug = saved.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'session';
+        let file = `zer0-${slug}.md`;
+        for (let i = 2; existsSync(join(cwd, file)); i++) file = `zer0-${slug}-${i}.md`;
+        writeFileSync(join(cwd, file), sessionMarkdown(saved.title, saved.model, saved.entries));
+        say(`Saved ${file}`);
+      },
+    },
+    { name: '/permissions', hint: 'rules that always allow or block actions', run: () => openPermissions() },
     {
       name: '/init',
       hint: 'write ZER0.md describing this project',
@@ -579,6 +614,65 @@ export function App(opts: TuiOptions) {
   ];
   // Your own commands (.zer0/commands/*.md, plugins…); built-in names win.
   const custom = useMemo(() => loadCommands(cwd, undefined, pluginCommandDirs(plugins)).filter((c) => !COMMANDS.some((b) => b.name === c.name)), [cwd, plugins]); // eslint-disable-line react-hooks/exhaustive-deps -- COMMANDS names are fixed
+
+  // --- context and permissions panels -----------------------------------------------------------
+  function openContext() {
+    const target = route(providers, saved.model);
+    const budget = contextBudget(target?.provider.kind);
+    const u = contextUsage(saved.messages);
+    const k = (n: number) => `~${Math.round(n / 4 / 100) / 10}K tokens`;
+    const row = (label: string, n: number): DialogItem => ({ label, hint: `${k(n)} · ${Math.round((n / budget) * 100)}%`, group: 'What fills it', run: () => openContext() });
+    openDialog({
+      title: 'Context',
+      note: `${bar(u.total / budget, 32)}  ${Math.round((u.total / budget) * 100)}% of ${k(budget)} for ${saved.model || 'no model'}\nWhen it fills up, old tool output is trimmed first. /compact summarises the conversation to make room.`,
+      items: [
+        row('Instructions (system prompt, ZER0.md)', u.system),
+        row('Conversation', u.conversation),
+        row('Tool results', u.tools),
+        { label: 'Compact now', icon: '↻', group: ' ', run: () => void doCompact() },
+      ],
+    });
+  }
+  function openPermissions(at = 0) {
+    const rules = listRules(cwd);
+    openDialog({
+      title: 'Permissions',
+      note: 'Allowed actions run without asking; blocked ones never run (block wins). Enter removes a rule.',
+      items: [
+        ...rules.map((r): DialogItem => ({
+          label: r.rule,
+          icon: r.kind === 'deny' ? '✗' : '✓',
+          hint: r.scope === 'project' ? 'this project' : 'all projects',
+          group: r.kind === 'deny' ? 'Blocked' : 'Always allowed',
+          run: () => {
+            saveRule(r.kind, r.rule, r.scope, cwd, undefined, true);
+            say(`Removed ${r.rule}`);
+            setTimeout(() => openPermissions(Math.max(0, rules.indexOf(r) - 1)), 0);
+          },
+        })),
+        { label: 'Add a rule', icon: '+', group: ' ', run: () => addPermission() },
+      ],
+    });
+    setDsel(at);
+  }
+  function addPermission(error?: string) {
+    openDialog({
+      title: 'Add a rule',
+      items: [],
+      input: {
+        label: 'allow|block  rule',
+        note: 'e.g.  allow run_command(npm test*)    block edit_file(.env*)    allow fetch_url(https://docs.*)\nSaved in this project (.zer0/settings.json).',
+        error,
+        submit: (text) => {
+          const m = /^(allow|block|deny)\s+([\w-]+(?:\(.*\))?)\s*$/i.exec(text.trim());
+          if (!m) return addPermission('Start with allow or block, then a tool name, optionally with a pattern in brackets.');
+          saveRule(m[1]!.toLowerCase() === 'allow' ? 'allow' : 'deny', m[2]!, 'project', cwd);
+          say(`Saved ${m[1]!.toLowerCase()} ${m[2]}`);
+          openPermissions();
+        },
+      },
+    });
+  }
 
   // --- MCP, skills and plugins panels ---------------------------------------------------------
   const MCP_ICON: Record<McpStatus['state'], string> = { connected: '✓', failed: '✗', disabled: '○', connecting: '…' };
@@ -759,17 +853,25 @@ export function App(opts: TuiOptions) {
       return say('Press ctrl+c again to quit');
     }
     if (approval) {
-      const options: Approval[] = ['yes', 'always', 'no'];
-      const pick = (a: Approval) => {
-        approval.resolve(a);
+      const pick = (a: Approval | 'project') => {
+        approval.resolve(a as Approval);
         setApproval(null);
       };
-      if (key.upArrow) return setApproval({ ...approval, sel: (approval.sel + 2) % 3 });
-      if (key.downArrow || key.tab) return setApproval({ ...approval, sel: (approval.sel + 1) % 3 });
-      if (key.return) return pick(options[approval.sel]!);
+      // Writing what to do instead: enter sends it, esc goes back to the choices.
+      if (approval.typing !== undefined) {
+        if (key.escape) return setApproval({ ...approval, typing: undefined });
+        if (key.return) return pick(approval.typing.trim() ? { no: approval.typing.trim() } : 'no');
+        if (key.backspace || key.delete) return setApproval({ ...approval, typing: approval.typing.slice(0, -1) });
+        if (input && !key.ctrl && !key.meta) return setApproval({ ...approval, typing: approval.typing + cleanPaste(input) });
+        return;
+      }
+      const choose = (i: number) => (i === 3 ? setApproval({ ...approval, sel: 3, typing: '' }) : pick((['yes', 'always', 'project'] as const)[i]!));
+      if (key.upArrow) return setApproval({ ...approval, sel: (approval.sel + 3) % 4 });
+      if (key.downArrow || key.tab) return setApproval({ ...approval, sel: (approval.sel + 1) % 4 });
+      if (key.return) return choose(approval.sel);
       if (key.escape) return pick('no');
-      if (/^[123]$/.test(input)) return pick(options[Number(input) - 1]!);
-      if (/^[yan]$/i.test(input)) return pick(input.toLowerCase() === 'y' ? 'yes' : input.toLowerCase() === 'a' ? 'always' : 'no');
+      if (/^[1-4]$/.test(input)) return choose(Number(input) - 1);
+      if (/^[yapn]$/i.test(input)) return choose('yapn'.indexOf(input.toLowerCase()));
       return;
     }
     if (dialog) {
@@ -896,7 +998,7 @@ export function App(opts: TuiOptions) {
   const liveShown = liveLines.length > room ? [style.gray(`  … ${liveLines.length - room} lines above (shown in full when done)`), ...liveLines.slice(-room)] : liveLines;
 
   const tokens = saved.usage.input + saved.usage.output;
-  const badge = saved.agent === 'plan' ? style.yellow(style.bold('plan')) : style.accent(style.bold('build'));
+  const badge = saved.agent === 'plan' ? style.yellow(style.bold('plan')) : style.violet(style.bold('build'));
   const status = flash
     ? style.yellow(flash)
     : leader
@@ -924,7 +1026,7 @@ export function App(opts: TuiOptions) {
         {busy && !approval && (
           <Box marginTop={1}>
             <Text>
-              {style.accent(SPINNER[tick % SPINNER.length]!)} {style.accent(busy.label === 'Thinking' ? 'Thinking…' : busy.label)}
+              {style.accent(SPINNER[tick % SPINNER.length]!)} {style.lavender(busy.label === 'Thinking' ? 'Thinking…' : busy.label)}
               {style.gray(`  (${Math.floor((Date.now() - busy.since) / 1000)}s · esc to interrupt)`)}
             </Text>
           </Box>
@@ -932,10 +1034,10 @@ export function App(opts: TuiOptions) {
         {approval && <ApprovalView approval={approval} width={width} />}
         {dialog && <DialogView dialog={dialog} filter={filter} sel={dsel} rows={rows} width={width} />}
         {!dialog && !approval && suggestions.length > 0 && (
-          <Box flexDirection="column" backgroundColor={theme.panel} paddingX={1} marginTop={1}>
+          <Box flexDirection="column" backgroundColor={theme.obsidian} borderStyle="round" borderColor={theme.obsidianEdge} paddingX={1} marginTop={1}>
             {suggestions.slice(0, 8).map((s, i) => (
-              <Text key={s.label} wrap="truncate" backgroundColor={i === suggest ? theme.selected : undefined}>
-                {pad(`${i === suggest ? style.accent(s.label) : s.label}${s.hint ? style.gray(`  ${s.hint}`) : ''}`, width - 2)}
+              <Text key={s.label} wrap="truncate" backgroundColor={i === suggest ? theme.obsidianRow : undefined}>
+                {pad(`${i === suggest ? style.bold(style.lavender(s.label)) : s.label}${s.hint ? style.ash(`  ${s.hint}`) : ''}`, width - 4)}
               </Text>
             ))}
           </Box>
@@ -943,7 +1045,7 @@ export function App(opts: TuiOptions) {
         {/* While a panel is open it takes the keyboard, so the prompt steps aside. */}
         {!dialog && (
           <>
-            <Box marginTop={1} borderStyle="round" borderColor={saved.agent === 'plan' ? '#FBBF24' : leader ? theme.accent : theme.border} paddingX={1}>
+            <Box marginTop={1} borderStyle="round" borderColor={saved.agent === 'plan' ? '#FBBF24' : leader ? theme.violet : theme.obsidianEdge} paddingX={1}>
               <Prompt value={value} cursor={cursor} busy={!!busy} />
             </Box>
             <Box justifyContent="space-between" paddingX={2}>
@@ -979,7 +1081,7 @@ function Prompt({ value, cursor, busy }: { value: string; cursor: number; busy: 
 }
 
 /** Claude Code-style permission box: what is about to happen, then numbered choices. */
-function ApprovalView({ approval, width }: { approval: { tool: string; description: string; args: Record<string, unknown>; sel: number }; width: number }) {
+function ApprovalView({ approval, width }: { approval: { tool: string; description: string; args: Record<string, unknown>; sel: number; rule: string; typing?: string }; width: number }) {
   const a = approval.args;
   const path = String(a['path'] ?? '');
   const inner = width - 4;
@@ -997,9 +1099,14 @@ function ApprovalView({ approval, width }: { approval: { tool: string; descripti
     : approval.tool === 'run_command' ? ['Run command', 'Do you want to run this command?']
     : ['Allow access', `Allow zer0 to ${approval.description}?`];
   const verb = stepTitle(approval.tool, '').replace(/\(.*$/, '').replace(/\x1b\[[0-9;]*m/g, '') || approval.tool; // eslint-disable-line no-control-regex
-  const options = ['Yes', `Yes, and don't ask again for ${verb.toLowerCase()} this session`, 'No, and tell zer0 what to do differently (esc)'];
+  const options = [
+    'Yes',
+    `Yes, and don't ask again for ${({ edit_file: 'edits', write_file: 'new files', run_command: 'commands' } as Record<string, string>)[approval.tool] ?? verb.toLowerCase()} this session`,
+    `Yes, and always allow ${style.lavender(approval.rule)} in this project`,
+    'No, and tell zer0 what to do instead',
+  ];
   return (
-    <Box borderStyle="round" borderColor={theme.border} flexDirection="column" paddingX={1} marginTop={1}>
+    <Box borderStyle="round" borderColor={theme.obsidianEdge} backgroundColor={theme.obsidian} flexDirection="column" paddingX={1} marginTop={1}>
       <Text>{style.bold(title)}</Text>
       {preview.length > 0 && <Text> </Text>}
       {preview.map((l, i) => (
@@ -1011,9 +1118,24 @@ function ApprovalView({ approval, width }: { approval: { tool: string; descripti
       <Text wrap="truncate">{question}</Text>
       {options.map((o, i) => (
         <Text key={o} wrap="truncate">
-          {i === approval.sel ? style.accent(`❯ ${i + 1}. ${o}`) : style.gray(`  ${i + 1}. `) + o}
+          {i === approval.sel ? style.bold(style.lavender(`${style.violet('▌')}${i + 1}. ${o}`)) : style.ash(`  ${i + 1}. `) + o}
         </Text>
       ))}
+      {approval.typing !== undefined ? (
+        <Box borderStyle="round" borderColor={theme.violet} paddingX={1} marginTop={1}>
+          <Text>
+            {style.dusk('Instead:  ')}
+            {approval.typing}
+            {style.inverse(' ')}
+          </Text>
+        </Box>
+      ) : null}
+      <Text> </Text>
+      <Text wrap="truncate">
+        {approval.typing !== undefined
+          ? keys([['enter', 'send'], ['esc', 'back']])
+          : keys([['1-4', 'choose'], ['y a p n', 'yes · always · project · no'], ['esc', 'no']])}
+      </Text>
     </Box>
   );
 }

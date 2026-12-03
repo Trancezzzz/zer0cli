@@ -1,0 +1,60 @@
+import { spawn } from 'node:child_process';
+import type { Message } from './api';
+import { textOf } from './attach';
+import type { Entry } from './sessions';
+
+/**
+ * Copies text to the clipboard with the system's own tool (clip / pbcopy / wl-copy / xclip), and
+ * falls back to the terminal's clipboard escape (OSC 52) where none is available (e.g. over SSH).
+ */
+export function copyToClipboard(text: string, write: (s: string) => void = (s) => process.stdout.write(s)): Promise<'system' | 'terminal'> {
+  const cmds: [string, string[]][] =
+    process.platform === 'win32' ? [['clip', []]] : process.platform === 'darwin' ? [['pbcopy', []]] : [['wl-copy', []], ['xclip', ['-selection', 'clipboard']]];
+  const tryNext = (i: number): Promise<'system' | 'terminal'> =>
+    new Promise((done) => {
+      const c = cmds[i];
+      if (!c) {
+        write(`\x1b]52;c;${Buffer.from(text, 'utf8').toString('base64')}\x07`);
+        return done('terminal');
+      }
+      const p = spawn(c[0], c[1], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+      p.on('error', () => void tryNext(i + 1).then(done));
+      p.on('close', (code) => (code === 0 ? done('system') : void tryNext(i + 1).then(done)));
+      // clip.exe reads the console code page; UTF-16LE with a BOM keeps non-ASCII text intact.
+      p.stdin.end(process.platform === 'win32' ? Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]) : text);
+    });
+  return tryNext(0);
+}
+
+/** The conversation as Markdown: your messages, answers, and one line per step. */
+export function sessionMarkdown(title: string, model: string, entries: Entry[], when = new Date()): string {
+  const out = [`# ${title}`, '', `zer0 · ${model} · ${when.toISOString().slice(0, 16).replace('T', ' ')}`, ''];
+  for (const e of entries) {
+    if (e.kind === 'user') out.push('## You', '', e.text, '');
+    else if (e.kind === 'assistant') out.push('## zer0', '', e.text, '');
+    else if (e.kind === 'tool') out.push(`- ${e.ok ? '✓' : '✗'} ${e.description}${e.summary ? `: ${e.summary}` : ''}`);
+    else if (e.kind === 'shell') out.push('```sh', `$ ${e.command}`, e.output.trimEnd(), '```', '');
+    else if (e.kind === 'error') out.push(`> Error: ${e.text}`, '');
+  }
+  return `${out.join('\n').replace(/\n{3,}/g, '\n\n').trim()}\n`;
+}
+
+/** Where the context goes, in characters: instructions, the conversation, and tool results. */
+export function contextUsage(messages: Message[]): { system: number; conversation: number; tools: number; total: number } {
+  let system = 0;
+  let conversation = 0;
+  let tools = 0;
+  for (const m of messages) {
+    const size = textOf(m.content).length + ('tool_calls' in m && m.tool_calls ? JSON.stringify(m.tool_calls).length : 0);
+    if (m.role === 'system') system += size;
+    else if (m.role === 'tool') tools += size;
+    else conversation += size;
+  }
+  return { system, conversation, tools, total: system + conversation + tools };
+}
+
+/** A bar like ███████░░░░░ for a 0-1 fraction. */
+export const bar = (fraction: number, width = 24) => {
+  const n = Math.round(Math.max(0, Math.min(1, fraction)) * width);
+  return `${'█'.repeat(n)}${'░'.repeat(width - n)}`;
+};

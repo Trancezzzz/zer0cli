@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { configDir } from './config';
 
 /**
@@ -46,4 +46,48 @@ export function ruleFor(rules: Rules, tool: string, args: Record<string, unknown
   if (rules.deny.some((r) => matches(r, tool, args))) return 'deny';
   if (rules.allow.some((r) => matches(r, tool, args))) return 'allow';
   return null;
+}
+
+/**
+ * A sensible "always allow" rule for a call the user just approved: the command's first two words
+ * (`npm test*`), the file's folder (`src/**`), or the tool itself.
+ */
+export function suggestRule(tool: string, args: Record<string, unknown>): string {
+  if (tool === 'run_command') {
+    const words = String(args['command'] ?? '').trim().split(/\s+/).slice(0, 2).join(' ');
+    return words ? `run_command(${words}*)` : tool;
+  }
+  if (tool === 'edit_file' || tool === 'write_file') {
+    const path = String(args['path'] ?? '').replace(/\\/g, '/');
+    const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+    return dir && !dir.startsWith('..') ? `${tool}(${dir}/**)` : `${tool}(${path || '*'})`;
+  }
+  return tool;
+}
+
+const settingsFile = (scope: 'project' | 'user', cwd: string, dir: string) => (scope === 'project' ? join(cwd, '.zer0', 'settings.json') : join(dir, 'settings.json'));
+
+/** Adds (or with remove: true, deletes) a rule in the project's .zer0/settings.json or your settings.json. */
+export function saveRule(kind: 'allow' | 'deny', rule: string, scope: 'project' | 'user', cwd: string, dir = configDir(), remove = false): boolean {
+  const file = settingsFile(scope, cwd, dir);
+  let data: { permissions?: Partial<Rules> } & Record<string, unknown> = {};
+  try {
+    data = JSON.parse(readFileSync(file, 'utf8')) as typeof data;
+  } catch {
+    /* new file */
+  }
+  const list = data.permissions?.[kind] ?? [];
+  if (remove ? !list.includes(rule) : list.includes(rule)) return false;
+  const next = remove ? list.filter((r) => r !== rule) : [...list, rule];
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify({ ...data, permissions: { ...data.permissions, [kind]: next } }, null, 2)}\n`);
+  return true;
+}
+
+/** Every rule with where it lives, for /permissions. */
+export function listRules(cwd: string, dir = configDir()): { kind: 'allow' | 'deny'; rule: string; scope: 'project' | 'user' }[] {
+  return (['project', 'user'] as const).flatMap((scope) => {
+    const r = read(settingsFile(scope, cwd, dir));
+    return [...(r.deny ?? []).map((rule) => ({ kind: 'deny' as const, rule, scope })), ...(r.allow ?? []).map((rule) => ({ kind: 'allow' as const, rule, scope }))];
+  });
 }

@@ -7,13 +7,18 @@ const fg = (r: number, g: number, b: number) => (s: string) => `\x1b[38;2;${r};$
 const bg = (r: number, g: number, b: number) => (s: string) => `\x1b[48;2;${r};${g};${b}m${s}\x1b[49m`;
 const sgr = (open: number, close: number) => (s: string) => `\x1b[${open}m${s}\x1b[${close}m`;
 
-/** zer0's terminal theme: brand cyan accent, soft panels, muted chrome. */
+/**
+ * zer0's terminal theme: obsidian. Near-black volcanic glass with a violet sheen for surfaces and
+ * chrome, lavender for what matters, and the brand's electric cyan kept for small accents only
+ * (the 0, the spinner, inline code).
+ */
 export const theme = {
   accent: '#00E5FF',
-  muted: '#7C7C88',
-  border: '#3A3A42',
-  panel: '#1C1C21',
-  selected: '#0D3B44',
+  muted: '#807A9E',
+  border: '#3B3452',
+  panel: '#18151F',
+  selected: '#2A2342',
+  violet: '#A78BFA',
   // Panels (model picker, connect, /mcp…): obsidian, near-black volcanic glass with a violet sheen.
   obsidian: '#14121B',
   obsidianEdge: '#4A4166',
@@ -26,21 +31,21 @@ export const style = {
   strike: sgr(9, 29),
   inverse: sgr(7, 27),
   accent: fg(0, 229, 255),
-  gray: fg(124, 124, 136),
-  text: fg(229, 231, 235),
+  gray: fg(128, 120, 158),
+  text: fg(230, 226, 242),
   green: fg(74, 222, 128),
   red: fg(248, 113, 113),
   yellow: fg(251, 191, 36),
-  purple: fg(199, 146, 234),
-  string: fg(163, 214, 130),
-  number: fg(247, 140, 108),
-  panel: bg(28, 28, 33),
+  purple: fg(192, 160, 255),
+  string: fg(152, 214, 170),
+  number: fg(244, 154, 194),
+  panel: bg(24, 21, 31),
   // Obsidian panel inks: lavender for what's selected or important, dusk tones for the rest.
   lavender: fg(196, 181, 253),
   violet: fg(167, 139, 250),
   dusk: fg(139, 132, 170),
   ash: fg(110, 104, 138),
-  code: bg(22, 22, 26),
+  code: bg(17, 15, 24),
   added: bg(18, 52, 33),
   removed: bg(66, 24, 30),
 };
@@ -53,7 +58,7 @@ const inline = (s: string) =>
     .replace(/`([^`]+)`/g, (_m, c: string) => style.accent(c))
     .replace(/\*\*([^*]+)\*\*/g, (_m, b: string) => style.bold(b))
     .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, (_m, pre: string, i: string) => `${pre}${style.italic(i)}`)
-    .replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, (_m, t: string, u: string) => `${style.accent(t)} ${style.gray(`(${u})`)}`);
+    .replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, (_m, t: string, u: string) => `${style.lavender(t)} ${style.gray(`(${u})`)}`);
 
 const wrap = (s: string, width: number) => wrapAnsi(s, Math.max(10, width), { hard: true, trim: false }).split('\n');
 
@@ -80,8 +85,8 @@ function tableLines(rows: string[], width: number): string[] | null {
   const cols = Math.max(...cells.map((r) => r.length));
   const widths = Array.from({ length: cols }, (_, i) => Math.max(...cells.map((r) => stringWidth(r[i] ?? ''))));
   if (widths.reduce((a, b) => a + b + 3, 0) > width) return null;
-  const line = (r: string[], head = false) => r.map((c, i) => pad(head ? style.bold(c) : c, widths[i]!)).join(style.gray(' │ '));
-  return [line(cells[0] ?? [], true), style.gray(widths.map((w) => '─'.repeat(w)).join('─┼─')), ...cells.slice(1).map((r) => line(r))];
+  const line = (r: string[], head = false) => r.map((c, i) => pad(head ? style.bold(c) : c, widths[i]!)).join(style.dusk(' │ '));
+  return [line(cells[0] ?? [], true), style.dusk(widths.map((w) => '─'.repeat(w)).join('─┼─')), ...cells.slice(1).map((r) => line(r))];
 }
 
 /** Markdown for the terminal: headings, bullets, quotes, tables, highlighted code blocks on a panel. */
@@ -132,7 +137,7 @@ export function markdownLines(text: string, width: number): string[] {
       continue;
     }
     if (/^>\s?/.test(line)) {
-      out.push(...wrap(inline(line.replace(/^>\s?/, '')), width - 2).map((l) => `${style.gray('│')} ${style.italic(l)}`));
+      out.push(...wrap(inline(line.replace(/^>\s?/, '')), width - 2).map((l) => `${style.violet('│')} ${style.italic(l)}`));
       continue;
     }
     if (/^\s*([-*_])\1{2,}\s*$/.test(line)) {
@@ -171,7 +176,7 @@ export function entryLines(e: Entry, width: number): string[] {
   switch (e.kind) {
     case 'user':
       // A soft panel with an accent bar: compact, one row per line of the message.
-      return ['', ...wrap(e.text, width - 3).map((l) => style.panel(pad(`${style.accent('▌')} ${style.text(l)}`, width)))];
+      return ['', ...wrap(e.text, width - 3).map((l) => style.panel(pad(`${style.violet('▌')} ${style.text(l)}`, width)))];
     case 'assistant': {
       const md = markdownLines(e.text, width - 2);
       return ['', ...md.map((l, i) => (i === 0 ? `${style.text('●')} ${l}` : `  ${l}`))];
@@ -183,9 +188,9 @@ export function entryLines(e: Entry, width: number): string[] {
       return ['', ...wrap(head, width), ...wrap(sub, width), ...(e.diff?.length ? diffLines(e.diff, width - 5).map((l) => `     ${l}`) : [])];
     }
     case 'todos': {
-      const mark = (s: string) => (s === 'done' ? style.green('☒') : s === 'in_progress' ? style.accent('◐') : style.gray('☐'));
+      const mark = (s: string) => (s === 'done' ? style.green('☒') : s === 'in_progress' ? style.violet('◐') : style.gray('☐'));
       const text = (t: { content: string; status: string }) => (t.status === 'done' ? style.gray(style.strike(t.content)) : t.status === 'in_progress' ? style.bold(t.content) : t.content);
-      return ['', `${style.accent('●')} ${style.bold('Todos')}`, ...e.items.flatMap((t, i) => wrap(`  ${style.gray(i === 0 ? '⎿' : ' ')}  ${mark(t.status)} ${text(t)}`, width))];
+      return ['', `${style.violet('●')} ${style.bold('Todos')}`, ...e.items.flatMap((t, i) => wrap(`  ${style.gray(i === 0 ? '⎿' : ' ')}  ${mark(t.status)} ${text(t)}`, width))];
     }
     case 'thought':
       return ['', style.gray(style.italic(`✻ Thought for ${secs(e.ms)}`))];
@@ -211,15 +216,15 @@ export const transcriptLines = (entries: Entry[], width: number) => entries.flat
 /** The first screen: one compact box, then the essentials. */
 export function welcomeLines(version: string, model: string, cwd: string, project: string | null, width: number): string[] {
   const w = Math.min(width, 64);
-  const box = (s: string) => `${style.accent('│')} ${pad(s, w - 4)} ${style.accent('│')}`;
+  const box = (s: string) => `${style.violet('│')} ${pad(s, w - 4)} ${style.violet('│')}`;
   const home = cwd.replace(process.env['USERPROFILE'] ?? process.env['HOME'] ?? '\0', '~');
   return [
-    style.accent(`╭${'─'.repeat(w - 2)}╮`),
-    box(`${style.accent('*')} ${style.bold('zer')}${style.bold(style.accent('0'))} ${style.gray(`v${version} · a coding agent in your terminal`)}`),
+    style.violet(`╭${'─'.repeat(w - 2)}╮`),
+    box(`${style.violet('◆')} ${style.bold(style.lavender('zer'))}${style.bold(style.accent('0'))} ${style.gray(`v${version} · a coding agent in your terminal`)}`),
     box(''),
     box(`${style.gray('model')}  ${model || style.yellow('none yet: /models')}`),
     box(`${style.gray('folder')} ${home}${project ? style.gray(`  ·  ${project}`) : ''}`),
-    style.accent(`╰${'─'.repeat(w - 2)}╯`),
+    style.violet(`╰${'─'.repeat(w - 2)}╯`),
     style.gray(`  /help · /models · /connect · tab plan mode · @ file · ! shell`),
   ];
 }

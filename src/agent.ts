@@ -33,12 +33,14 @@ export function systemPrompt(root: string, now = new Date()): string {
     '- Use fetch_url to read documentation or a page the user links, rather than guessing an API.',
     '- Carry the task through on your own across many steps. Ask the user only when a wrong guess would waste real effort.',
     '- Never print secrets, never run destructive commands (deleting data, force-pushing, rewriting history) unless the user asked for exactly that.',
-    'How to answer: short and direct. Say what you changed and how you checked it, with file paths. No em dashes. Use fenced code blocks only for code the user needs to see.',
+    'How to answer: short and direct. Say what you changed and how you checked it, in a sentence. No em dashes. Use fenced code blocks only for code the user needs to see.',
+    '- The user already sees every tool call and file change on screen. Never restate them: no "File created: <path>", no "Content: …", no echoing what you wrote or a list of the steps you took.',
     ...(project ? [`Project instructions (${project.file}):\n${project.text}`] : []),
   ].join('\n');
 }
 
-export type Approval = 'yes' | 'always' | 'no';
+/** 'always': for the rest of the session. { no }: declined, with what the user wants instead. */
+export type Approval = 'yes' | 'always' | 'no' | { no: string };
 
 export interface AgentIO {
   text: (t: string) => void;
@@ -136,6 +138,7 @@ async function turn(providers: Provider[], session: Session, baseTools: Tool[], 
         const decision: Approval = needsAsk ? await io.approve(name, description, args) : 'yes';
         if (decision === 'always') session.trusted.add(name);
         if (decision === 'no') result = { content: 'The user declined this action. Ask what they want instead, or try another approach.', isError: true };
+        else if (typeof decision === 'object') result = { content: `The user declined this action and said what to do instead: ${decision.no}\nDo that.`, isError: true, summary: `declined: ${decision.no.slice(0, 80)}` };
         else {
           io.toolStart(name, description);
           try {

@@ -10,7 +10,7 @@ import { connectMcp } from './mcp';
 import { runMcpCommand } from './mcp-cli';
 import { loadPlugins, loadSkills, pluginCommandDirs, skillTool } from './extensions';
 import { loadCommands, runCustom } from './commands';
-import { loadRules } from './permissions';
+import { loadRules, saveRule, suggestRule } from './permissions';
 import { loadHooks } from './hooks';
 import { createTools } from './tools';
 
@@ -113,11 +113,20 @@ async function runOnce(providers: Provider[], session: Session, cwd: string, tas
     notice: (s) => process.stderr.write(`${s}\n`),
     toolStart: (_n, d) => write(`${lineStart ? '' : '\n'}${cyan('●')} ${d}`),
     toolEnd: (_n, r) => write(`${r.isError ? red(` ✗ ${r.content.split('\n')[0]!.slice(0, 160)}`) : dim(r.summary ? `  ${r.summary}` : '')}\n`),
-    async approve(_n, d): Promise<Approval> {
+    async approve(name, d, args): Promise<Approval> {
       if (!rl) return 'no'; // piped and no --yes: never change anything unasked
-      const a = (await rl.question(`${lineStart ? '' : '\n'}${cyan('?')} ${d}\n  ${bold('Allow?')} [y]es / [a]lways / [n]o › `)).trim().toLowerCase();
+      const rule = suggestRule(name, args);
+      const a = (await rl.question(`${lineStart ? '' : '\n'}${cyan('?')} ${d}\n  ${bold('Allow?')} [y]es / [a]lways this run / [p]roject: always allow ${rule} / [n]o, or type what to do instead › `)).trim();
       lineStart = true;
-      return a.startsWith('a') ? 'always' : a.startsWith('y') || a === '' ? 'yes' : 'no';
+      const k = a.toLowerCase();
+      if (k === '' || k === 'y' || k === 'yes') return 'yes';
+      if (k === 'a' || k === 'always') return 'always';
+      if (k === 'p' || k === 'project') {
+        saveRule('allow', rule, 'project', cwd);
+        session.rules = { allow: [...(session.rules?.allow ?? []), rule], deny: session.rules?.deny ?? [] };
+        return 'yes';
+      }
+      return k === 'n' || k === 'no' ? 'no' : { no: a };
     },
   };
   const ctrl = new AbortController();
