@@ -6,7 +6,8 @@ import type { Message } from './api';
  * whole early turns are dropped. The system prompt and the latest turn always stay.
  * shortcut: sizes are estimated as characters (about 3-4 per token), not counted with a tokenizer.
  */
-const size = (m: Message) => (typeof m.content === 'string' ? m.content.length : 0) + ('tool_calls' in m && m.tool_calls ? JSON.stringify(m.tool_calls).length : 0);
+// An image counts as a couple of thousand characters' worth of context.
+const size = (m: Message) => (typeof m.content === 'string' ? m.content.length : Array.isArray(m.content) ? m.content.reduce((n, p) => n + (p.type === 'text' ? p.text.length : 2000), 0) : 0) + ('tool_calls' in m && m.tool_calls ? JSON.stringify(m.tool_calls).length : 0);
 const total = (ms: Message[]) => ms.reduce((n, m) => n + size(m), 0);
 
 const KEEP_RECENT = 8; // the last few messages are never trimmed
@@ -32,7 +33,9 @@ export function fitContext(messages: Message[], maxChars: number): Message[] {
   }
   let rest = all.slice(from);
   if (from > 0 && rest[0]?.role === 'user') {
-    rest = [{ ...rest[0], content: `(Earlier parts of this conversation were trimmed to fit the model's memory.)\n\n${rest[0].content}` }, ...rest.slice(1)];
+    const note = "(Earlier parts of this conversation were trimmed to fit the model's memory.)\n\n";
+    const first = rest[0];
+    rest = [{ ...first, content: typeof first.content === 'string' ? note + first.content : [{ type: 'text', text: note }, ...first.content] }, ...rest.slice(1)];
   }
   out = [...system, ...rest];
   return out;

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { ChatHistoryItem, GbnfJsonSchema, LlamaContext, LlamaContextSequence, LlamaModel } from 'node-llama-cpp';
 import type { Message, ToolSpec, Turn } from './api';
+import { textOf } from './attach';
 import { appDataDir } from './config';
 
 /**
@@ -64,7 +65,7 @@ export function toHistory(messages: Message[]): ChatHistoryItem[] {
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i]!;
     if (m.role === 'system') out.push({ type: 'system', text: m.content });
-    else if (m.role === 'user') out.push({ type: 'user', text: m.content });
+    else if (m.role === 'user') out.push({ type: 'user', text: textOf(m.content).replace(/\[image attached\]/g, "[an image was attached, but this local model can't see images]") });
     else if (m.role === 'assistant') {
       const results = new Map<string, string>();
       for (let j = i + 1; j < messages.length && messages[j]!.role === 'tool'; j++) {

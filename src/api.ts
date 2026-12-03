@@ -6,8 +6,12 @@ export interface ToolCall {
   type: 'function';
   function: { name: string; arguments: string };
 }
+/** Message content parts: text, or an image (a data: URL) for models that can see. */
+export type Part = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } };
+
 export type Message =
-  | { role: 'system' | 'user'; content: string }
+  | { role: 'system'; content: string }
+  | { role: 'user'; content: string | Part[] }
   | { role: 'assistant'; content: string | null; tool_calls?: ToolCall[] }
   | { role: 'tool'; tool_call_id: string; content: string };
 

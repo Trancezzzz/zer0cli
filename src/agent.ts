@@ -1,12 +1,12 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { platform, release } from 'node:os';
 import { join } from 'node:path';
-import { chat, type Message } from './api';
+import { chat, type Message, type Part } from './api';
 import { contextBudget, fitContext } from './context';
 import { runLocal } from './local-worker';
 import { ruleFor, type Rules } from './permissions';
 import { route, type Provider } from './config';
-import { shell, type Tool, type ToolResult } from './tools';
+import { READ_ONLY, shell, type Tool, type ToolResult } from './tools';
 
 /** The project's own instructions, like Claude Code's CLAUDE.md or Codex's AGENTS.md. */
 export function projectInstructions(root: string): { file: string; text: string } | null {
@@ -63,10 +63,12 @@ export interface Session {
 }
 
 /** One user request: model → tools → model … until it answers without tools (or hits the step limit). */
-export async function runTurn(providers: Provider[], session: Session, tools: Tool[], input: string, io: AgentIO, signal: AbortSignal, maxSteps = 60): Promise<void> {
+export async function runTurn(providers: Provider[], session: Session, baseTools: Tool[], input: string | Part[], io: AgentIO, signal: AbortSignal, maxSteps = 60, depth = 0): Promise<void> {
   const target = route(providers, session.model);
   if (!target) throw new Error(`No connected provider for "${session.model}". Pick a model (/models) or connect a provider (/connect).`);
   session.messages.push({ role: 'user', content: input });
+  // The main agent can hand research to a helper; helpers can't start helpers of their own.
+  const tools = depth === 0 ? [...baseTools, taskTool(providers, session, baseTools, io)] : baseTools;
   const byName = new Map(tools.map((t) => [t.spec.function.name, t]));
   const budget = contextBudget(target.provider.kind);
   let lastCall = '';
@@ -155,4 +157,64 @@ export async function compact(providers: Provider[], session: Session, signal: A
   if (!summary) throw new Error('The model returned an empty summary; nothing was changed.');
   session.messages.splice(1, session.messages.length - 1, { role: 'user', content: `Summary of our conversation so far:\n\n${summary}` }, { role: 'assistant', content: 'Understood. I will continue from this summary.' });
   return summary;
+}
+
+/**
+ * Sub-agents: `task` hands a self-contained research job to a helper with a fresh context and
+ * read-only tools. Only its report comes back, so a broad search doesn't fill the main context.
+ */
+export function taskTool(providers: Provider[], parent: Session, tools: Tool[], io: AgentIO): Tool {
+  const readOnly = tools.filter((t) => READ_ONLY.has(t.spec.function.name) && t.spec.function.name !== 'todo_write');
+  return {
+    spec: {
+      type: 'function',
+      function: {
+        name: 'task',
+        description:
+          'Hand a self-contained research job to a helper with its own fresh context and read-only tools (read, list, search, fetch), e.g. "find everywhere auth tokens are validated and explain the flow". Returns its report. Use it for broad searches that would fill your context; do edits yourself.',
+        parameters: {
+          type: 'object',
+          properties: { description: { type: 'string', description: 'A few words, shown to the user' }, prompt: { type: 'string', description: 'The full job: what to find out and what to report' } },
+          required: ['description', 'prompt'],
+        },
+      },
+    },
+    risk: () => 'none', // read-only tools only
+    describe: (a) => `task: ${String(a['description'] ?? 'research')}`,
+    async run(a, signal) {
+      const system = parent.messages[0]?.role === 'system' ? parent.messages[0].content : '';
+      const helper: Session = {
+        messages: [
+          {
+            role: 'system',
+            content: `${system}\n\nYou are now a research helper for zer0. Investigate using your read-only tools, then reply with a concise report: findings with file paths and line numbers, and anything uncertain. Do not ask questions; you can't change files.`,
+          },
+        ],
+        model: parent.model,
+        trusted: new Set(),
+        autoApprove: false,
+        usage: parent.usage, // counted in the session's totals
+        rules: parent.rules,
+      };
+      let report = '';
+      let steps = 0;
+      await runTurn(
+        providers,
+        helper,
+        readOnly,
+        String(a['prompt'] ?? ''),
+        {
+          text: (t) => (report += t),
+          toolStart: (_n, d) => io.status?.(`task: ${d} (${++steps})`),
+          toolEnd: () => {},
+          approve: async () => 'no', // read-only tools never ask; anything else is refused
+        },
+        signal,
+        25,
+        1,
+      );
+      const text = report.trim() || '(the helper returned no report)';
+      return { content: text, summary: `${steps} ${steps === 1 ? 'step' : 'steps'} · ${text.split('\n')[0]!.slice(0, 80)}` };
+    },
+  };
 }

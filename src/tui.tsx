@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { relative, resolve, sep } from 'node:path';
+import { rmSync, writeFileSync } from 'node:fs';
+import { relative, sep } from 'node:path';
 import { Box, render, Static, Text, useApp, useInput, usePaste, useStdout } from 'ink';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { listAllModels, listModels } from './api';
@@ -10,6 +10,8 @@ import { backspace, cleanPaste, del, deleteWordLeft, end, home, insert, killToEn
 import { listSessions, newSession, saveSession, titleFrom, type Agent, type Entry, type SavedSession } from './sessions';
 import { projectFiles, READ_ONLY, runShell, type Tool } from './tools';
 import { loadRules } from './permissions';
+import { withAttachments } from './attach';
+import { connectMcp, type McpStatus } from './mcp';
 
 const SPINNER = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢'];
 const PLAN_NOTE =
@@ -117,6 +119,24 @@ export function App(opts: TuiOptions) {
   const lastCtrlC = useRef(0);
   const [flash, setFlash] = useState<string | null>(null);
   const [files, setFiles] = useState<string[]>([]);
+  // MCP servers connect in the background; their tools join once ready.
+  const [mcp, setMcp] = useState<{ tools: Tool[]; status: McpStatus[] }>({ tools: [], status: [] });
+  useEffect(() => {
+    let close: (() => Promise<void>) | null = null;
+    let live = true;
+    void connectMcp(cwd).then((m) => {
+      close = m.close;
+      if (!live) return void m.close();
+      setMcp(m);
+      if (m.status.length)
+        add({ kind: 'info', text: `MCP: ${m.status.map((s) => (s.ok ? `${s.name} (${s.tools} tools)` : `${s.name} failed: ${s.error}`)).join(' · ')}` });
+    });
+    return () => {
+      live = false;
+      void close?.();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per folder
+  }, [cwd]);
   useEffect(() => void projectFiles(cwd).then(setFiles), [cwd]);
   // First run: nothing connected → connect a provider; connected but no model chosen → pick one.
   useEffect(() => {
@@ -173,17 +193,8 @@ export function App(opts: TuiOptions) {
     }
     if (!saved.entries.some((e) => e.kind === 'user')) saved.title = titleFrom(text);
     add({ kind: 'user', text });
-    // @path mentions: the file's text goes to the model with the message.
-    const attached = [...new Set([...text.matchAll(/(?:^|\s)@([^\s@]+)/g)].map((m) => m[1]!))].flatMap((p) => {
-      const full = resolve(cwd, p);
-      if (!existsSync(full)) return [];
-      try {
-        return [`<file path="${p}">\n${readFileSync(full, 'utf8').slice(0, 100_000)}\n</file>`];
-      } catch {
-        return [];
-      }
-    });
-    const message = [...notes.current, text, ...attached].join('\n\n') + (saved.agent === 'plan' ? PLAN_NOTE : '');
+    // @path mentions: text files go in as their contents, images as images.
+    const message = withAttachments([...notes.current, text].join('\n\n'), cwd, saved.agent === 'plan' ? PLAN_NOTE : '');
     notes.current = [];
     // A checkpoint: where this turn starts, and every file it changes (for /rewind).
     const turn = { messages: saved.messages.length, prompt: text, changes: [] as { path: string; before: string | null }[] };
@@ -201,7 +212,8 @@ export function App(opts: TuiOptions) {
       thinkingSince = 0;
     };
     const session = agentSession();
-    const allowed = saved.agent === 'plan' ? tools.filter((t) => READ_ONLY.has(t.spec.function.name)) : tools;
+    // Plan mode: read-only built-ins only (MCP tools can do anything, so they wait for Build).
+    const allowed = saved.agent === 'plan' ? tools.filter((t) => READ_ONLY.has(t.spec.function.name)) : [...tools, ...mcp.tools];
     try {
       await runTurn(providers, session, allowed, message, {
         text: (t) => {
@@ -545,6 +557,16 @@ export function App(opts: TuiOptions) {
         void ask(
           'Look at the uncommitted changes (git status, git diff, git diff --cached), stage the files that belong to this change, and commit with a clear message: a short summary line, then details if useful. Do not push.',
         ),
+    },
+    {
+      name: '/mcp',
+      hint: 'MCP servers and their tools',
+      run: () =>
+        openDialog({
+          title: 'MCP servers',
+          note: mcp.status.length ? undefined : 'None configured. Add servers to .mcp.json in this folder: {"mcpServers": {"name": {"command": "…", "args": []}}}',
+          items: mcp.status.map((s) => ({ label: s.name, icon: s.ok ? '✓' : '○', hint: s.ok ? `${s.tools} tools` : (s.error ?? 'failed'), group: 'Servers', run: () => {} })),
+        }),
     },
     { name: '/help', hint: 'keys and commands', run: openHelp },
     { name: '/exit', hint: 'quit', run: () => exit() },

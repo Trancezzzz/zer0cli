@@ -37,7 +37,7 @@ zer0 -m anthropic/claude-sonnet-5-5 "review src/"
 | `enter` | send (while zer0 works: queue it) |
 | `shift/alt+enter`, `ctrl+j` | new line |
 | `tab` | **Build** (edits and runs) / **Plan** (read-only, proposes a plan first) |
-| `@path`, `!command` | attach a file · run a shell command |
+| `@path`, `!command` | attach a file or image (png/jpg/gif/webp) · run a shell command |
 | `ctrl+p` | command palette |
 | `ctrl+x` then `m` / `c` / `l` / `n` / `u` / `a` | models · connect · sessions · new · undo · auto-approve |
 | `ctrl+←/→`, `home/end`, `ctrl+w/u/k` | move and delete by word / line |
@@ -46,7 +46,7 @@ zer0 -m anthropic/claude-sonnet-5-5 "review src/"
 
 Commands: `/init` (write ZER0.md), `/review` (review uncommitted changes), `/commit`, `/compact`
 (summarise to free context), `/rewind` (undo the whole last turn: files and conversation),
-`/models`, `/connect`, `/sessions`, `/new`, `/undo`, `/auto`, `/help`.
+`/mcp` (connected MCP servers), `/models`, `/connect`, `/sessions`, `/new`, `/undo`, `/auto`, `/help`.
 
 ## Tools and safety
 
@@ -70,6 +70,21 @@ project, shared with your team) or `settings.json` in the settings folder below 
 
 A rule is a tool name, optionally with a pattern for its main argument (path, command or URL; `*`
 matches anything). Deny always wins.
+
+## MCP servers and sub-agents
+
+MCP servers add tools. List them in `.mcp.json` in the project, under `mcpServers` in
+`.zer0/settings.json`, or in your own `settings.json`:
+
+```json
+{ "mcpServers": {
+    "files": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."] },
+    "docs":  { "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer …" } } } }
+```
+
+Their tools show up as `mcp__server__tool` and ask before running, like other tools (permission rules
+apply). The `task` tool lets zer0 hand a self-contained job to a sub-agent with a fresh context; only
+its final answer comes back.
 
 Project instructions are read from `ZER0.md`, `AGENTS.md` or `CLAUDE.md`.
 

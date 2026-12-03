@@ -247,3 +247,40 @@ describe('permission rules in the agent loop', () => {
     expect(existsSync(join(root, 'notes.txt'))).toBe(false);
   });
 });
+
+describe('sub-agents', () => {
+  it('task runs a helper with a fresh context and read-only tools, and returns its report', async () => {
+    const root = project();
+    const requests: { messages: { role: string; content: string | null }[]; tools?: { function: { name: string } }[] }[] = [];
+    const server = createServer((req, res) => {
+      let body = '';
+      req.on('data', (d) => (body += d));
+      req.on('end', () => {
+        const r = JSON.parse(body) as (typeof requests)[number];
+        requests.push(r);
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        const send = (o: unknown) => res.write(`data: ${JSON.stringify(o)}\n\n`);
+        const helper = r.messages[0]!.content!.includes('research helper');
+        if (requests.length === 1) send({ choices: [{ delta: { tool_calls: [{ index: 0, id: 't1', function: { name: 'task', arguments: '{"description":"find auth","prompt":"Where is auth?"}' } }] }, finish_reason: 'tool_calls' }] });
+        else if (helper) send({ choices: [{ delta: { content: 'Auth lives in src/auth.ts:12.' }, finish_reason: 'stop' }] });
+        else send({ choices: [{ delta: { content: 'It is in src/auth.ts.' }, finish_reason: 'stop' }] });
+        res.end('data: [DONE]\n\n');
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const providers = [{ id: 't', name: 'T', baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, apiKey: '', source: 'custom' as const }];
+    const session: Session = { messages: [{ role: 'system', content: 'sys' }], model: 't/m', trusted: new Set(), autoApprove: false, usage: { input: 0, output: 0 } };
+    let text = '';
+    const summaries: string[] = [];
+    await runTurn(providers, session, createTools(root), 'where is auth?', { text: (t) => (text += t), toolStart: () => {}, toolEnd: (_n, r) => summaries.push(r.summary ?? ''), approve: async () => 'yes' }, signal());
+    server.close();
+
+    const helperReq = requests.find((r) => r.messages[0]!.content!.includes('research helper'))!;
+    expect(helperReq.messages.map((m) => m.role)).toEqual(['system', 'user']); // fresh context
+    expect(helperReq.tools!.map((t) => t.function.name).sort()).toEqual(['fetch_url', 'list_files', 'read_file', 'search']); // read-only, no nested task
+    expect(requests[0]!.tools!.some((t) => t.function.name === 'task')).toBe(true);
+    expect(session.messages.find((m) => m.role === 'tool')).toMatchObject({ content: 'Auth lives in src/auth.ts:12.' });
+    expect(summaries[0]).toMatch(/^0 steps · Auth lives in src\/auth\.ts:12\.$/);
+    expect(text).toBe('It is in src/auth.ts.');
+  });
+});

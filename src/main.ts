@@ -1,10 +1,12 @@
 import { createInterface } from 'node:readline/promises';
 import { resolve } from 'node:path';
-import { listAllModels } from './api';
+import { listAllModels, type Part } from './api';
+import { withAttachments } from './attach';
 import { projectInstructions, runTurn, systemPrompt, type AgentIO, type Approval, type Session } from './agent';
 import { configDir, loadProviders, loadState, PRESETS, route, type Provider } from './config';
 import { serveLocalWorker } from './local-worker';
 import { listSessions } from './sessions';
+import { connectMcp } from './mcp';
 import { loadRules } from './permissions';
 import { createTools } from './tools';
 
@@ -93,7 +95,7 @@ async function pickModel(providers: Provider[], wanted?: string): Promise<string
 }
 
 /** Plain output for one-shot and piped use (scripts, CI, `git diff | zer0 …`). */
-async function runOnce(providers: Provider[], session: Session, cwd: string, task: string) {
+async function runOnce(providers: Provider[], session: Session, cwd: string, task: string | Part[]) {
   const rl = process.stdin.isTTY ? createInterface({ input: process.stdin, output: process.stdout }) : null;
   let lineStart = true;
   const write = (t: string) => {
@@ -115,7 +117,13 @@ async function runOnce(providers: Provider[], session: Session, cwd: string, tas
   const ctrl = new AbortController();
   process.on('SIGINT', () => (ctrl.signal.aborted ? process.exit(130) : ctrl.abort()));
   try {
-    await runTurn(providers, session, createTools(cwd), task, io, ctrl.signal);
+    const mcp = await connectMcp(cwd);
+    for (const s of mcp.status) if (!s.ok) console.error(dim(`MCP ${s.name} failed: ${s.error}`));
+    try {
+      await runTurn(providers, session, [...createTools(cwd), ...mcp.tools], task, io, ctrl.signal);
+    } finally {
+      await mcp.close();
+    }
   } catch (err) {
     if (!ctrl.signal.aborted) {
       console.error(red(`${lineStart ? '' : '\n'}Error: ${(err as Error).message}`));
@@ -178,7 +186,7 @@ async function main() {
       return;
     }
     const session: Session = { messages: last?.messages ?? [{ role: 'system', content: systemPrompt(args.cwd) }], model, trusted: new Set(), autoApprove: args.yes, usage: { input: 0, output: 0 }, rules: loadRules(args.cwd) };
-    return runOnce(providers, session, args.cwd, [args.prompt, piped].filter(Boolean).join('\n\n'));
+    return runOnce(providers, session, args.cwd, withAttachments([args.prompt, piped].filter(Boolean).join('\n\n'), args.cwd));
   }
 
   // The app works with no model yet: it opens the connect / model dialog first.
