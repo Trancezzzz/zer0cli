@@ -45,6 +45,9 @@ export const style = {
   violet: fg(167, 139, 250),
   dusk: fg(139, 132, 170),
   ash: fg(110, 104, 138),
+  bright: fg(245, 243, 255),
+  underline: sgr(4, 24),
+  chip: bg(38, 32, 56),
   code: bg(17, 15, 24),
   added: bg(18, 52, 33),
   removed: bg(66, 24, 30),
@@ -55,10 +58,11 @@ export const pad = (s: string, width: number) => s + ' '.repeat(Math.max(0, widt
 
 const inline = (s: string) =>
   s
-    .replace(/`([^`]+)`/g, (_m, c: string) => style.accent(c))
-    .replace(/\*\*([^*]+)\*\*/g, (_m, b: string) => style.bold(b))
+    // Inline code: lavender on a small dark chip (cyan text was loud next to prose).
+    .replace(/`([^`]+)`/g, (_m, c: string) => style.chip(style.lavender(c)))
+    .replace(/\*\*([^*]+)\*\*/g, (_m, b: string) => style.bold(style.bright(b)))
     .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, (_m, pre: string, i: string) => `${pre}${style.italic(i)}`)
-    .replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, (_m, t: string, u: string) => `${style.lavender(t)} ${style.gray(`(${u})`)}`);
+    .replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, (_m, t: string, u: string) => `${style.underline(style.lavender(t))} ${style.ash(`(${u})`)}`);
 
 const wrap = (s: string, width: number) => wrapAnsi(s, Math.max(10, width), { hard: true, trim: false }).split('\n');
 
@@ -125,7 +129,8 @@ export function markdownLines(text: string, width: number): string[] {
     flushTable();
     const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     if (heading) {
-      out.push(...wrap(style.bold(heading[2]!), width));
+      const h = heading[1]!.length <= 2 ? style.bold(style.lavender(inline(heading[2]!))) : style.bold(style.bright(inline(heading[2]!)));
+      out.push(...wrap(h, width));
       continue;
     }
     const bullet = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(line);
@@ -133,7 +138,7 @@ export function markdownLines(text: string, width: number): string[] {
       const mark = /\d/.test(bullet[2]!) ? bullet[2]! : '•';
       const indent = bullet[1]!.length + mark.length + 1;
       const body = wrap(inline(bullet[3]!), width - indent);
-      out.push(`${bullet[1]}${style.gray(mark)} ${body[0] ?? ''}`, ...body.slice(1).map((l) => ' '.repeat(indent) + l));
+      out.push(`${bullet[1]}${style.violet(mark)} ${body[0] ?? ''}`, ...body.slice(1).map((l) => ' '.repeat(indent) + l));
       continue;
     }
     if (/^>\s?/.test(line)) {
@@ -155,7 +160,7 @@ export function markdownLines(text: string, width: number): string[] {
 const VERBS: Record<string, string> = { read_file: 'Read', write_file: 'Write', edit_file: 'Update', list_files: 'List', search: 'Search', run_command: 'Bash', web_fetch: 'Fetch', web_search: 'Web Search', todo_write: 'Todos', task: 'Task' };
 export function stepTitle(name: string | undefined, description: string): string {
   const target = description.replace(/^(read|write|edit|list|search|run:|fetch|task:)\s*/i, '').replace(/ \(\d+ lines\)$/, '');
-  return name && VERBS[name] ? `${style.bold(VERBS[name])}${target ? `${style.gray('(')}${target}${style.gray(')')}` : ''}` : description;
+  return name && VERBS[name] ? `${style.bold(style.bright(VERBS[name]))}${target ? `${style.ash('(')}${style.text(target)}${style.ash(')')}` : ''}` : description;
 }
 
 /** Changed lines on green / red bands, like a code review. */
@@ -179,12 +184,12 @@ export function entryLines(e: Entry, width: number): string[] {
       return ['', ...wrap(e.text, width - 3).map((l) => style.panel(pad(`${style.violet('▌')} ${style.text(l)}`, width)))];
     case 'assistant': {
       const md = markdownLines(e.text, width - 2);
-      return ['', ...md.map((l, i) => (i === 0 ? `${style.text('●')} ${l}` : `  ${l}`))];
+      return ['', ...md.map((l, i) => (i === 0 ? `${style.violet('●')} ${l}` : `  ${l}`))];
     }
     case 'tool': {
-      const took = e.ms !== undefined && e.ms >= 300 ? style.gray(` · ${secs(e.ms)}`) : '';
-      const head = `${e.ok ? style.green('●') : style.red('●')} ${stepTitle(e.name, e.description)}${took}`;
-      const sub = `  ${style.gray('⎿')}  ${e.ok ? style.gray(e.summary || 'Done') : style.red(e.summary || 'Failed')}`;
+      const took = e.ms !== undefined && e.ms >= 300 ? style.ash(` · ${secs(e.ms)}`) : '';
+      const head = `${e.ok ? style.green('●') : style.red('✗')} ${stepTitle(e.name, e.description)}${took}`;
+      const sub = `  ${style.ash('⎿')}  ${e.ok ? style.dusk(e.summary || 'Done') : style.red(e.summary || 'Failed')}`;
       return ['', ...wrap(head, width), ...wrap(sub, width), ...(e.diff?.length ? diffLines(e.diff, width - 5).map((l) => `     ${l}`) : [])];
     }
     case 'todos': {
@@ -193,7 +198,7 @@ export function entryLines(e: Entry, width: number): string[] {
       return ['', `${style.violet('●')} ${style.bold('Todos')}`, ...e.items.flatMap((t, i) => wrap(`  ${style.gray(i === 0 ? '⎿' : ' ')}  ${mark(t.status)} ${text(t)}`, width))];
     }
     case 'thought':
-      return ['', style.gray(style.italic(`✻ Thought for ${secs(e.ms)}`))];
+      return ['', style.dusk(style.italic(`✻ Thought for ${secs(e.ms)}`))];
     case 'shell': {
       const out = e.output.trimEnd().split('\n');
       const shown = out.slice(-20);
@@ -205,9 +210,9 @@ export function entryLines(e: Entry, width: number): string[] {
       ];
     }
     case 'info':
-      return wrap(`  ${style.gray('⎿')}  ${style.gray(e.text)}`, width);
+      return wrap(`  ${style.ash('⎿')}  ${style.dusk(e.text)}`, width);
     case 'error':
-      return ['', ...wrap(`${style.red('●')} ${style.red(e.text)}`, width)];
+      return ['', ...wrap(`${style.red('✗')} ${style.red(e.text)}`, width)];
   }
 }
 
