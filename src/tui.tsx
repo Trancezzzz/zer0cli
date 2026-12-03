@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { relative, resolve, sep } from 'node:path';
 import { Box, render, Static, Text, useApp, useInput, usePaste, useStdout } from 'ink';
@@ -9,7 +8,7 @@ import { loadProviders, PRESETS, presetConnection, route, saveKey, saveState, ty
 import { diffLines, entryLines, markdownLines, pad, stepTitle, style, theme, welcomeLines } from './render';
 import { backspace, cleanPaste, del, deleteWordLeft, end, home, insert, killToEnd, killToStart, left, right, vertical, wordLeft, wordRight } from './editor';
 import { listSessions, newSession, saveSession, titleFrom, type Agent, type Entry, type SavedSession } from './sessions';
-import { projectFiles, READ_ONLY, type Tool } from './tools';
+import { projectFiles, READ_ONLY, runShell, type Tool } from './tools';
 
 const SPINNER = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢'];
 const PLAN_NOTE =
@@ -126,7 +125,17 @@ export function App(opts: TuiOptions) {
   };
 
   // --- actions -------------------------------------------------------------------------------
+  // Streaming text is drawn in batches (~25 a second), not on every token: long replies stay smooth.
+  const liveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showLive = () => {
+    liveTimer.current ??= setTimeout(() => {
+      liveTimer.current = null;
+      setLive(liveRef.current);
+    }, 40);
+  };
   const flushLive = () => {
+    if (liveTimer.current) clearTimeout(liveTimer.current);
+    liveTimer.current = null;
     if (liveRef.current.trim()) saved.entries.push({ kind: 'assistant', text: liveRef.current });
     liveRef.current = '';
     setLive('');
@@ -169,24 +178,38 @@ export function App(opts: TuiOptions) {
     setBusy({ since: Date.now(), label: 'Thinking' });
     let running = ''; // the step now running, for its transcript line
     let runningName = '';
+    let stepStart = 0;
+    let thinkingSince = 0; // reasoning models: shown afterwards as "Thought for Ns"
+    const doneThinking = () => {
+      if (!thinkingSince) return;
+      saved.entries.push({ kind: 'thought', ms: Date.now() - thinkingSince });
+      thinkingSince = 0;
+    };
     const session = agentSession();
     const allowed = saved.agent === 'plan' ? tools.filter((t) => READ_ONLY.has(t.spec.function.name)) : tools;
     try {
       await runTurn(providers, session, allowed, message, {
         text: (t) => {
+          doneThinking();
           liveRef.current += t;
-          setLive(liveRef.current);
+          showLive();
+        },
+        reasoning: () => {
+          if (!thinkingSince) thinkingSince = Date.now();
         },
         status: (s) => setBusy({ since: Date.now(), label: `${s}…` }),
         toolStart: (name, description) => {
+          doneThinking();
           flushLive();
           running = description;
           runningName = name;
+          stepStart = Date.now();
           setBusy({ since: Date.now(), label: description });
         },
         toolEnd: (_n, r) => {
           if (r.changed) undo.current.push(r.changed);
-          saved.entries.push({ kind: 'tool', name: runningName, description: running, ok: !r.isError, summary: r.isError ? r.content.split('\n')[0]!.slice(0, 160) : (r.summary ?? ''), diff: r.diff });
+          if (r.todos) saved.entries.push({ kind: 'todos', items: r.todos }); // the checklist itself is the step
+          else saved.entries.push({ kind: 'tool', name: runningName, description: running, ok: !r.isError, summary: r.isError ? r.content.split('\n')[0]!.slice(0, 160) : (r.summary ?? ''), diff: r.diff, ms: Date.now() - stepStart });
           setBusy({ since: Date.now(), label: 'Thinking' });
           refresh();
         },
@@ -197,6 +220,7 @@ export function App(opts: TuiOptions) {
           }),
       }, ctrl.signal);
     } catch (err) {
+      doneThinking();
       if (!ctrl.signal.aborted) saved.entries.push({ kind: 'error', text: `Error: ${(err as Error).message}` });
     } finally {
       flushLive();
@@ -212,19 +236,14 @@ export function App(opts: TuiOptions) {
 
   function shell(command: string) {
     setBusy({ since: Date.now(), label: `$ ${command}` });
-    const child = spawn(command, { cwd, shell: true, windowsHide: true });
-    let out = '';
-    child.stdout.on('data', (d: Buffer) => (out += d.toString()));
-    child.stderr.on('data', (d: Buffer) => (out += d.toString()));
-    child.on('close', (code) => {
-      add({ kind: 'shell', command, output: out || '(no output)', ok: code === 0 });
-      notes.current.push(`I ran \`${command}\` in the project folder (exit code ${code}). Output:\n\`\`\`\n${out.slice(-4000)}\n\`\`\``);
+    const ctrl = new AbortController();
+    abort.current = ctrl;
+    void runShell(command, cwd, ctrl.signal, 600_000).then(({ code, output }) => {
+      abort.current = null;
+      add({ kind: 'shell', command, output: output || '(no output)', ok: code === 0 });
+      notes.current.push(`I ran \`${command}\` in the project folder (exit code ${code}). Output:\n\`\`\`\n${output.slice(-4000)}\n\`\`\``);
       setBusy(null);
       persist();
-    });
-    child.on('error', (err) => {
-      add({ kind: 'error', text: err.message });
-      setBusy(null);
     });
   }
 

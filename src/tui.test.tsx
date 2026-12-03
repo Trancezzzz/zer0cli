@@ -105,9 +105,9 @@ describe('TUI', () => {
       patchConsole: false,
     });
 
-    const welcome = await t.until('Welcome to');
+    const welcome = await t.until('a coding agent in your terminal');
     expect(welcome).toContain('build');
-    expect(welcome).toContain('Tips for getting started');
+    expect(welcome).toContain('/help · /models');
 
     await t.type('make hello.txt');
     await t.type('\r');

@@ -8,7 +8,7 @@ import { runTurn, type AgentIO, type Session } from './agent';
 import { sseEvents } from './api';
 import { loadKeys, loadProviders, route, saveKey } from './config';
 import { localModels, toHistory } from './llama';
-import { createTools, globToRegex } from './tools';
+import { createTools, globToRegex, htmlToText } from './tools';
 
 const project = () => mkdtempSync(join(tmpdir(), 'zer0-cli-'));
 const signal = () => new AbortController().signal;
@@ -21,7 +21,7 @@ describe('tools', () => {
     const edit = tool(root, 'edit_file');
     expect((await edit.run({ path: 'a.ts', old_string: '= 1', new_string: '= 2' }, signal())).content).toMatch(/appears 2 times/);
     expect((await edit.run({ path: 'a.ts', old_string: 'const z', new_string: '' }, signal())).content).toMatch(/not found/);
-    expect((await edit.run({ path: 'a.ts', old_string: 'const y = 1;', new_string: 'const y = $1;' }, signal())).summary).toBe('a.ts (+1 -1)');
+    expect((await edit.run({ path: 'a.ts', old_string: 'const y = 1;', new_string: 'const y = $1;' }, signal())).summary).toBe('1 line added, 1 removed');
     expect(readFileSync(join(root, 'a.ts'), 'utf8')).toBe('const x = 1;\nconst y = $1;\n'); // "$1" kept literally
   });
 
@@ -171,5 +171,34 @@ describe('agent loop', () => {
     expect(requests[1]!.messages.at(-1)).toMatchObject({ role: 'tool', content: 'Created hello.txt.' });
     expect((requests[0] as unknown as { model: string }).model).toBe('m'); // the provider prefix is stripped
     expect(session.usage).toEqual({ input: 10, output: 3 });
+  });
+});
+
+describe('tool upgrades', () => {
+  it('skips .gitignored files when listing and searching', async () => {
+    const root = project();
+    writeFileSync(join(root, '.gitignore'), 'secrets/\n*.log\n');
+    mkdirSync(join(root, 'secrets'));
+    writeFileSync(join(root, 'secrets', 'key.txt'), 'needle');
+    writeFileSync(join(root, 'debug.log'), 'needle');
+    writeFileSync(join(root, 'app.ts'), 'const needle = 1;');
+    expect((await tool(root, 'list_files').run({}, signal())).content.split('\n').sort()).toEqual(['.gitignore', 'app.ts']);
+    expect((await tool(root, 'search').run({ pattern: 'needle' }, signal())).content).toBe('app.ts:1: const needle = 1;');
+  });
+
+  it('keeps a checklist and turns web pages into text', async () => {
+    const r = await tool(project(), 'todo_write').run({ todos: [{ content: 'Read', status: 'done' }, { content: 'Fix', status: 'in_progress' }, { content: '', status: 'pending' }] }, signal());
+    expect(r.todos).toEqual([{ content: 'Read', status: 'done' }, { content: 'Fix', status: 'in_progress' }]);
+    expect(r.summary).toBe('1/2 done');
+    expect(htmlToText('<html><head><title>x</title></head><body><script>bad()</script><h1>Docs</h1><p>Use &lt;b&gt; &amp; more</p><ul><li>one</li></ul></body></html>')).toBe('Docs\nUse <b> & more\n\n- one');
+  });
+
+  it('runs commands with a real shell, keeping CRLF files intact when rewriting', async () => {
+    const root = project();
+    const r = await tool(root, 'run_command').run({ command: 'echo hi && echo there' }, signal());
+    expect(r.content).toMatch(/^exit code 0\nhi\s*\r?\nthere/);
+    writeFileSync(join(root, 'w.txt'), 'a\r\nb\r\n');
+    await tool(root, 'write_file').run({ path: 'w.txt', content: 'x\ny\n' }, signal());
+    expect(readFileSync(join(root, 'w.txt'), 'utf8')).toBe('x\r\ny\r\n');
   });
 });

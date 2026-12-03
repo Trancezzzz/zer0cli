@@ -19,6 +19,7 @@ export const style = {
   bold: sgr(1, 22),
   dim: sgr(2, 22),
   italic: sgr(3, 23),
+  strike: sgr(9, 29),
   inverse: sgr(7, 27),
   accent: fg(0, 229, 255),
   gray: fg(124, 124, 136),
@@ -26,6 +27,9 @@ export const style = {
   green: fg(74, 222, 128),
   red: fg(248, 113, 113),
   yellow: fg(251, 191, 36),
+  purple: fg(199, 146, 234),
+  string: fg(163, 214, 130),
+  number: fg(247, 140, 108),
   panel: bg(28, 28, 33),
   code: bg(22, 22, 26),
   added: bg(18, 52, 33),
@@ -39,24 +43,60 @@ const inline = (s: string) =>
   s
     .replace(/`([^`]+)`/g, (_m, c: string) => style.accent(c))
     .replace(/\*\*([^*]+)\*\*/g, (_m, b: string) => style.bold(b))
-    .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, (_m, pre: string, i: string) => `${pre}${style.italic(i)}`);
+    .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, (_m, pre: string, i: string) => `${pre}${style.italic(i)}`)
+    .replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, (_m, t: string, u: string) => `${style.accent(t)} ${style.gray(`(${u})`)}`);
 
 const wrap = (s: string, width: number) => wrapAnsi(s, Math.max(10, width), { hard: true, trim: false }).split('\n');
 
-/** Markdown for the terminal: headings, bullets, quotes, code blocks on a panel, bold/italic/code. */
+const KEYWORDS = new Set(
+  'const let var function return if else for while do switch case break continue class extends new import from export default async await try catch finally throw typeof instanceof in of def lambda pass None True False self elif with as yield fn pub impl struct enum mut use match interface type public private protected static void null undefined true false this package func go defer select'.split(' '),
+);
+
+/** Lightweight syntax colouring for one code line: comments, strings, numbers and keywords. */
+export function highlight(line: string, lang: string): string {
+  const hashComment = /^(py|python|sh|bash|zsh|shell|rb|ruby|yaml|yml|toml|r|ps1|powershell|dockerfile|make)$/i.test(lang);
+  const tokens = /(\/\/.*$|#.*$|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`|\b\d+(?:\.\d+)?\b|[A-Za-z_$][\w$]*)/g;
+  return line.replace(tokens, (t) => {
+    if (t.startsWith('//') || (t.startsWith('#') && hashComment)) return style.gray(style.italic(t));
+    if (t.startsWith('#')) return t;
+    if (/^["'`]/.test(t)) return style.string(t);
+    if (/^\d/.test(t)) return style.number(t);
+    return KEYWORDS.has(t) ? style.purple(t) : t;
+  });
+}
+
+/** A Markdown table as aligned columns (header bold, a rule under it). Falls back to raw text if too wide. */
+function tableLines(rows: string[], width: number): string[] | null {
+  const cells = rows.filter((r) => !/^\s*\|?\s*:?-{2,}/.test(r)).map((r) => r.trim().replace(/^\||\|$/g, '').split('|').map((c) => inline(c.trim())));
+  const cols = Math.max(...cells.map((r) => r.length));
+  const widths = Array.from({ length: cols }, (_, i) => Math.max(...cells.map((r) => stringWidth(r[i] ?? ''))));
+  if (widths.reduce((a, b) => a + b + 3, 0) > width) return null;
+  const line = (r: string[], head = false) => r.map((c, i) => pad(head ? style.bold(c) : c, widths[i]!)).join(style.gray(' │ '));
+  return [line(cells[0] ?? [], true), style.gray(widths.map((w) => '─'.repeat(w)).join('─┼─')), ...cells.slice(1).map((r) => line(r))];
+}
+
+/** Markdown for the terminal: headings, bullets, quotes, tables, highlighted code blocks on a panel. */
 export function markdownLines(text: string, width: number): string[] {
   const out: string[] = [];
   let code: { lang: string; lines: string[] } | null = null;
-  const flush = () => {
+  let table: string[] = [];
+  const flushCode = () => {
     if (!code) return;
-    const rows = [code.lang ? style.gray(code.lang) : '', ...code.lines.flatMap((l) => wrap(l, width - 4))];
+    const c = code;
+    const rows = [c.lang ? style.gray(c.lang) : '', ...c.lines.flatMap((l) => wrap(highlight(l, c.lang), width - 4))];
     out.push(...rows.map((l) => style.code(pad(`  ${l}`, width))));
     code = null;
+  };
+  const flushTable = () => {
+    if (!table.length) return;
+    out.push(...(tableLines(table, width) ?? table.flatMap((t) => wrap(t, width))));
+    table = [];
   };
   for (const line of text.replace(/\s+$/, '').split('\n')) {
     const fence = /^\s*```(\S*)/.exec(line);
     if (fence) {
-      if (code) flush();
+      flushTable();
+      if (code) flushCode();
       else code = { lang: fence[1] ?? '', lines: [] };
       continue;
     }
@@ -64,6 +104,11 @@ export function markdownLines(text: string, width: number): string[] {
       code.lines.push(line);
       continue;
     }
+    if (/^\s*\|.*\|\s*$/.test(line)) {
+      table.push(line);
+      continue;
+    }
+    flushTable();
     const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     if (heading) {
       out.push(...wrap(style.bold(heading[2]!), width));
@@ -81,17 +126,22 @@ export function markdownLines(text: string, width: number): string[] {
       out.push(...wrap(inline(line.replace(/^>\s?/, '')), width - 2).map((l) => `${style.gray('│')} ${style.italic(l)}`));
       continue;
     }
+    if (/^\s*([-*_])\1{2,}\s*$/.test(line)) {
+      out.push(style.gray('─'.repeat(Math.min(width, 40))));
+      continue;
+    }
     out.push(...(line.trim() ? wrap(inline(line), width) : ['']));
   }
-  flush(); // a code block still streaming
+  flushTable();
+  flushCode(); // a code block still streaming
   return out;
 }
 
 /** "edit_file" + "edit src/a.ts" → "Update" + "src/a.ts", the way Claude Code names steps. */
-const VERBS: Record<string, string> = { read_file: 'Read', write_file: 'Write', edit_file: 'Update', list_files: 'List', search: 'Search', run_command: 'Bash' };
+const VERBS: Record<string, string> = { read_file: 'Read', write_file: 'Write', edit_file: 'Update', list_files: 'List', search: 'Search', run_command: 'Bash', fetch_url: 'Fetch', todo_write: 'Todos' };
 export function stepTitle(name: string | undefined, description: string): string {
-  const target = description.replace(/^(read|write|edit|list|search|run:)\s*/i, '').replace(/ \(\d+ lines\)$/, '');
-  return name && VERBS[name] ? `${style.bold(VERBS[name])}${style.gray('(')}${target}${style.gray(')')}` : description;
+  const target = description.replace(/^(read|write|edit|list|search|run:|fetch)\s*/i, '').replace(/ \(\d+ lines\)$/, '');
+  return name && VERBS[name] ? `${style.bold(VERBS[name])}${target ? `${style.gray('(')}${target}${style.gray(')')}` : ''}` : description;
 }
 
 /** Changed lines on green / red bands, like a code review. */
@@ -105,24 +155,31 @@ export function diffLines(diff: string[], width: number, max = 14): string[] {
   return diff.length > max ? [...rows, style.gray(`  … ${diff.length - max} more lines`)] : rows;
 }
 
+const secs = (ms: number) => (ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)}s`);
+
 /** One transcript entry as screen lines. */
 export function entryLines(e: Entry, width: number): string[] {
   switch (e.kind) {
-    case 'user': {
-      // A soft panel with an accent bar, like opencode.
-      const body = wrap(e.text, width - 4).map((l) => style.panel(pad(`${style.accent('▌')} ${style.text(l)}`, width)));
-      const edge = style.panel(pad(style.accent('▌'), width));
-      return ['', edge, ...body, edge];
-    }
+    case 'user':
+      // A soft panel with an accent bar: compact, one row per line of the message.
+      return ['', ...wrap(e.text, width - 3).map((l) => style.panel(pad(`${style.accent('▌')} ${style.text(l)}`, width)))];
     case 'assistant': {
       const md = markdownLines(e.text, width - 2);
       return ['', ...md.map((l, i) => (i === 0 ? `${style.text('●')} ${l}` : `  ${l}`))];
     }
     case 'tool': {
-      const head = `${e.ok ? style.green('●') : style.red('●')} ${stepTitle(e.name, e.description)}`;
+      const took = e.ms !== undefined && e.ms >= 300 ? style.gray(` · ${secs(e.ms)}`) : '';
+      const head = `${e.ok ? style.green('●') : style.red('●')} ${stepTitle(e.name, e.description)}${took}`;
       const sub = `  ${style.gray('⎿')}  ${e.ok ? style.gray(e.summary || 'Done') : style.red(e.summary || 'Failed')}`;
       return ['', ...wrap(head, width), ...wrap(sub, width), ...(e.diff?.length ? diffLines(e.diff, width - 5).map((l) => `     ${l}`) : [])];
     }
+    case 'todos': {
+      const mark = (s: string) => (s === 'done' ? style.green('☒') : s === 'in_progress' ? style.accent('◐') : style.gray('☐'));
+      const text = (t: { content: string; status: string }) => (t.status === 'done' ? style.gray(style.strike(t.content)) : t.status === 'in_progress' ? style.bold(t.content) : t.content);
+      return ['', `${style.accent('●')} ${style.bold('Todos')}`, ...e.items.flatMap((t, i) => wrap(`  ${style.gray(i === 0 ? '⎿' : ' ')}  ${mark(t.status)} ${text(t)}`, width))];
+    }
+    case 'thought':
+      return ['', style.gray(style.italic(`✻ Thought for ${secs(e.ms)}`))];
     case 'shell': {
       const out = e.output.trimEnd().split('\n');
       const shown = out.slice(-20);
@@ -142,27 +199,18 @@ export function entryLines(e: Entry, width: number): string[] {
 
 export const transcriptLines = (entries: Entry[], width: number) => entries.flatMap((e) => entryLines(e, width));
 
-/** The first screen, in the spirit of Claude Code's welcome box. */
+/** The first screen: one compact box, then the essentials. */
 export function welcomeLines(version: string, model: string, cwd: string, project: string | null, width: number): string[] {
-  const w = Math.min(width, 72);
+  const w = Math.min(width, 64);
   const box = (s: string) => `${style.accent('│')} ${pad(s, w - 4)} ${style.accent('│')}`;
   const home = cwd.replace(process.env['USERPROFILE'] ?? process.env['HOME'] ?? '\0', '~');
   return [
-    '',
     style.accent(`╭${'─'.repeat(w - 2)}╮`),
-    box(`${style.accent('✻')} Welcome to ${style.bold('zer')}${style.bold(style.accent('0'))}${style.gray(`  v${version}`)}`),
+    box(`${style.accent('*')} ${style.bold('zer')}${style.bold(style.accent('0'))} ${style.gray(`v${version} · a coding agent in your terminal`)}`),
     box(''),
-    box(style.gray('/help for help · /models to switch · /connect a provider')),
-    box(''),
-    box(`${style.gray('cwd:')}   ${home}${project ? style.gray(`  (${project})`) : ''}`),
-    box(`${style.gray('model:')} ${model || style.yellow('none yet, pick one with /models')}`),
+    box(`${style.gray('model')}  ${model || style.yellow('none yet: /models')}`),
+    box(`${style.gray('folder')} ${home}${project ? style.gray(`  ·  ${project}`) : ''}`),
     style.accent(`╰${'─'.repeat(w - 2)}╯`),
-    '',
-    ` ${style.gray('Tips for getting started:')}`,
-    '',
-    ` ${style.gray('1.')} Ask zer0 to explain how this project is organised`,
-    ` ${style.gray('2.')} Ask it to find and fix a bug, or build a feature`,
-    ` ${style.gray('3.')} Use ${style.accent('@')} to attach a file and ${style.accent('!')} to run a shell command`,
-    ` ${style.gray('4.')} Press ${style.accent('tab')} for plan mode: zer0 investigates and proposes before changing anything`,
+    style.gray(`  /help · /models · /connect · tab plan mode · @ file · ! shell`),
   ];
 }

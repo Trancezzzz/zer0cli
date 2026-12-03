@@ -98,14 +98,18 @@ describe.runIf(OUT)('design snapshots', () => {
         res.writeHead(200, { 'content-type': 'text/event-stream' });
         const send = (o: unknown) => res.write(`data: ${JSON.stringify(o)}\n\n`);
         const call = (name: string, args: unknown) => send({ choices: [{ delta: { tool_calls: [{ index: 0, id: `c${n}`, function: { name, arguments: JSON.stringify(args) } }] }, finish_reason: 'tool_calls' }] });
-        if (n === 1) call('search', { pattern: 'isAdmin' });
-        else if (n === 2) call('read_file', { path: 'auth.ts' });
-        else if (n === 3) call('edit_file', { path: 'auth.ts', old_string: '  if (user = null) return false;', new_string: '  if (user == null) return false;' });
+        const todos = (done: number) =>
+          call('todo_write', { todos: ['Find the admin check', 'Fix the comparison', 'Run the tests'].map((content, i) => ({ content, status: i < done ? 'done' : i === done ? 'in_progress' : 'pending' })) });
+        if (n === 1) todos(0);
+        else if (n === 2) call('search', { pattern: 'isAdmin' });
+        else if (n === 3) call('read_file', { path: 'auth.ts' });
+        else if (n === 4) call('edit_file', { path: 'auth.ts', old_string: '  if (user = null) return false;', new_string: '  if (user == null) return false;' });
+        else if (n === 5) todos(2);
         else
           send({
             choices: [
               {
-                delta: { content: "Fixed the bug in **auth.ts**: `user = null` *assigned* instead of comparing, so every user looked logged out.\n\n## What changed\n- `if (user = null)` → `if (user == null)`\n- No other files touched\n\n```ts\nif (user == null) return false;\n```\nRun `npm test` to confirm." },
+                delta: { content: "Fixed the bug in **auth.ts**: `user = null` *assigned* instead of comparing, so every user looked logged out.\n\n## What changed\n| File | Before | After |\n|---|---|---|\n| auth.ts | `user = null` | `user == null` |\n\n```ts\n// only null and undefined count as logged out\nif (user == null) return false;\nconst role = \"admin\"; // 1 check\n```\nRun `npm test` to confirm." },
                 finish_reason: 'stop',
               },
             ],
@@ -124,7 +128,7 @@ describe.runIf(OUT)('design snapshots', () => {
       patchConsole: false,
     });
     const save = (name: string) => writeFileSync(join(OUT!, `${name}.html`), ansiToHtml(t.frame()));
-    await t.until('anything');
+    await t.until('coding agent');
     save('1-welcome');
     await t.type('the admin check is broken, fix it');
     save('2-typing');

@@ -8,7 +8,9 @@ import { appDataDir } from './config';
 export type Entry =
   | { kind: 'user'; text: string }
   | { kind: 'assistant'; text: string }
-  | { kind: 'tool'; name?: string; description: string; ok: boolean; summary: string; diff?: string[] }
+  | { kind: 'tool'; name?: string; description: string; ok: boolean; summary: string; diff?: string[]; ms?: number }
+  | { kind: 'todos'; items: { content: string; status: 'pending' | 'in_progress' | 'done' }[] }
+  | { kind: 'thought'; ms: number }
   | { kind: 'shell'; command: string; output: string; ok: boolean }
   | { kind: 'info'; text: string }
   | { kind: 'error'; text: string };
