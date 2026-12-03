@@ -64,7 +64,7 @@ zer0 -m anthropic/claude-sonnet-5-5 "review src/"
 | `ctrl+c` twice | quit |
 
 Commands: `/init` (write ZER0.md), `/review` (review uncommitted changes), `/commit`, `/compact`
-(summarise to free context), `/rewind` (undo the whole last turn: files and conversation),
+(summarise to free context), `/rewind` or esc esc (go back to before an earlier prompt: files and conversation), `/rename`,
 `/doctor` (check the setup), `/resume` (an earlier session), `/copy` (last answer), `/export` (conversation as Markdown), `/context` (how full the context is),
 `/permissions` (see, add and remove rules), `/mcp` (manage MCP servers), `/skills`, `/plugins`, `/models`, `/connect`, `/sessions`, `/new`, `/undo`, `/auto`, `/help`.
 

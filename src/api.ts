@@ -28,10 +28,11 @@ export interface Turn {
 }
 
 /** Splits an SSE byte stream into the JSON payloads of its `data:` lines. */
-export async function* sseEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
+export async function* sseEvents(body: ReadableStream<Uint8Array>, onBytes?: () => void): AsyncGenerator<string> {
   const decoder = new TextDecoder();
   let buf = '';
   for await (const chunk of body as unknown as AsyncIterable<Uint8Array>) {
+    onBytes?.();
     buf += decoder.decode(chunk, { stream: true });
     let i: number;
     while ((i = buf.search(/\r?\n\r?\n/)) >= 0) {
@@ -54,15 +55,42 @@ export async function chat(
   on: { text?: (t: string) => void; reasoning?: (t: string) => void },
   signal: AbortSignal,
 ): Promise<Turn> {
+  // A provider that goes quiet mid-reply (or never starts) would otherwise hang zer0 forever.
+  const idleMs = (Number(process.env['ZER0_STREAM_TIMEOUT']) || 180) * 1000;
+  const idle = new AbortController();
+  let timer = setTimeout(() => idle.abort(), idleMs);
+  const alive = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => idle.abort(), idleMs);
+  };
+  try {
+    return await chatOnce(conn, req, on, AbortSignal.any([signal, idle.signal]), alive);
+  } catch (err) {
+    if (idle.signal.aborted && !signal.aborted)
+      throw new Error(`${req.model} stopped responding (nothing for ${idleMs / 1000}s). Try again; if it keeps happening, the server may be overloaded or the model too big for this computer (ZER0_STREAM_TIMEOUT sets the wait in seconds).`, { cause: err });
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function chatOnce(
+  conn: Connection,
+  req: { model: string; messages: Message[]; tools?: ToolSpec[] },
+  on: { text?: (t: string) => void; reasoning?: (t: string) => void },
+  signal: AbortSignal,
+  alive: () => void,
+): Promise<Turn> {
   const res = await post(conn, JSON.stringify({ ...req, stream: true, stream_options: { include_usage: true }, ...(req.tools?.length && { tools: req.tools }) }), signal);
+  alive();
   if (!res.ok || !res.body) {
     const body = await res.text().catch(() => '');
     // Some local models can't use tools (Ollama says "does not support tools"): answer without them.
-    if (res.status === 400 && req.tools?.length && /tool/i.test(body) && !/context|too long|maximum/i.test(body)) return chat(conn, { ...req, tools: undefined }, on, signal);
+    if (res.status === 400 && req.tools?.length && /tool/i.test(body) && !/context|too long|maximum/i.test(body)) return chatOnce(conn, { ...req, tools: undefined }, on, signal, alive);
     throw new Error(explainHttp(res.status, body, req.model));
   }
   const turn: Turn = { text: '', toolCalls: [], finish: null };
-  for await (const data of sseEvents(res.body)) {
+  for await (const data of sseEvents(res.body, alive)) {
     const j = JSON.parse(data) as {
       error?: { message?: string };
       usage?: Turn['usage'];

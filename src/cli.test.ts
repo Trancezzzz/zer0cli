@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { runTurn, type AgentIO, type Session } from './agent';
-import { explainHttp, sseEvents, unreachable } from './api';
+import { chat, explainHttp, sseEvents, unreachable } from './api';
 import { loadKeys, loadProviders, route, saveKey } from './config';
 import { localModels, toHistory } from './llama';
 import { createTools, globToRegex } from './tools';
@@ -131,6 +131,30 @@ describe('streaming', () => {
     const out: string[] = [];
     for await (const e of sseEvents(body)) out.push(e);
     expect(out).toEqual(['{"a":1}', '{"b":2}']);
+  });
+});
+
+describe('stalled streams', () => {
+  it('gives up with a clear message when the provider goes quiet mid-reply', async () => {
+    const server = createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Starting' } }] })}\n\n`); // then nothing, forever
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    process.env['ZER0_STREAM_TIMEOUT'] = '0.3';
+    let text = '';
+    try {
+      const conn = { baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, apiKey: '' };
+      await expect(chat(conn, { model: 'slow', messages: [{ role: 'user', content: 'hi' }] }, { text: (t) => (text += t) }, new AbortController().signal)).rejects.toThrow(/slow stopped responding \(nothing for 0\.3s\)/);
+      expect(text).toBe('Starting'); // what arrived before the stall was still shown
+    } finally {
+      delete process.env['ZER0_STREAM_TIMEOUT'];
+      server.closeAllConnections();
+      server.close();
+    }
   });
 });
 

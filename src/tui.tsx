@@ -138,6 +138,7 @@ export function App(opts: TuiOptions) {
   const [dsel, setDsel] = useState(0);
   const [leader, setLeader] = useState(false);
   const lastCtrlC = useRef(0);
+  const lastEsc = useRef(0);
   const [flash, setFlash] = useState<string | null>(null);
   // Quitting: the prompt and status bar are cleared first, then zer0 exits (only the conversation stays).
   const [quitting, setQuitting] = useState(false);
@@ -338,21 +339,39 @@ export function App(opts: TuiOptions) {
   }
 
   /** /rewind: undo the whole last turn: every file back as it was, the turn removed from the conversation, its prompt back in the box. */
-  function rewind() {
+  /** Goes back to just before one of your earlier prompts (the last by default): files and conversation. */
+  function rewind(count = 1) {
     if (busy) return say('Wait for zer0 to finish (or press esc) first');
-    const turn = turns.current.pop();
-    if (!turn) return say('Nothing to rewind in this session');
-    // Restore in reverse, so a file changed twice ends up as it was before the turn.
-    for (const c of [...turn.changes].reverse()) {
+    if (!turns.current.length) return say('Nothing to rewind in this session');
+    const undone = turns.current.splice(Math.max(0, turns.current.length - count));
+    const changes = undone.flatMap((t) => t.changes);
+    // Restore newest first, so a file changed several times ends up as it was before the first of them.
+    for (const c of [...changes].reverse()) {
       if (c.before === null) rmSync(c.path, { force: true });
       else writeFileSync(c.path, c.before);
     }
-    undo.current = undo.current.filter((u) => !turn.changes.includes(u));
-    saved.messages.splice(turn.messages);
-    const files = new Set(turn.changes.map((c) => relative(cwd, c.path).split(sep).join('/')));
-    add({ kind: 'info', text: `Rewound the last turn${files.size ? `: restored ${[...files].join(', ')}` : ' (it changed no files)'}. Its prompt is back in the box.` });
-    setInput(turn.prompt);
+    undo.current = undo.current.filter((u) => !changes.includes(u));
+    saved.messages.splice(undone[0]!.messages);
+    const files = new Set(changes.map((c) => relative(cwd, c.path).split(sep).join('/')));
+    const what = undone.length === 1 ? 'the last turn' : `${undone.length} turns`;
+    add({ kind: 'info', text: `Rewound ${what}${files.size ? `: restored ${[...files].join(', ')}` : ' (no files changed)'}. That prompt is back in the box.` });
+    setInput(undone[0]!.prompt);
     persist();
+  }
+
+  /** /rewind or esc esc (like Claude Code): pick which of your prompts to go back to. */
+  function openRewind() {
+    if (busy) return say('Wait for zer0 to finish (or press esc) first');
+    const list = [...turns.current].reverse();
+    if (!list.length) return say('Nothing to rewind in this session');
+    openDialog({
+      title: 'Rewind to before…',
+      note: 'Files zer0 changed since then go back too, and the conversation continues from there. The prompt goes back in the box to edit.',
+      items: list.map((t, i): DialogItem => {
+        const n = new Set(list.slice(0, i + 1).flatMap((x) => x.changes.map((c) => c.path))).size;
+        return { label: t.prompt.replace(/\s+/g, ' ').slice(0, 90), hint: `${i === 0 ? 'last turn' : `${i + 1} turns back`}${n ? ` · ${n} file${n === 1 ? '' : 's'}` : ''}`, run: () => rewind(i + 1) };
+      }),
+    });
   }
 
   function undoLast() {
@@ -597,6 +616,7 @@ export function App(opts: TuiOptions) {
         ['ctrl+r', 'search what you typed before'],
         ['ctrl+x then m / c / l / n / u / r / a', 'models · connect · sessions · new · undo · rewind turn · auto-approve'],
         ['ctrl+c', 'stop · clear the prompt · twice to quit'],
+        ['esc esc', 'rewind to before an earlier prompt'],
       ].map(([k, d]) => ({ label: k!, hint: d, run: () => {} })),
     });
   const toggleAuto = () => {
@@ -608,13 +628,33 @@ export function App(opts: TuiOptions) {
   const COMMANDS: { name: string; hint: string; run: () => void }[] = [
     { name: '/new', hint: 'start a new session', run: startNew },
     { name: '/resume', hint: 'resume an earlier session', run: () => openSessions() },
+    {
+      name: '/rename',
+      hint: 'name this session (shown in /resume)',
+      run: () =>
+        openDialog({
+          title: 'Rename this session',
+          items: [],
+          input: {
+            label: 'name',
+            note: `Now: ${saved.title}`,
+            submit: (t) => {
+              if (!t.trim()) return;
+              saved.title = t.trim().slice(0, 80);
+              persist();
+              setDialog(null);
+              say(`Renamed to "${saved.title}"`);
+            },
+          },
+        }),
+    },
     { name: '/sessions', hint: 'open an earlier session', run: () => openSessions() },
     { name: '/models', hint: 'switch model', run: () => openModels() },
     { name: '/connect', hint: 'connect a provider (paste an API key)', run: openConnect },
     { name: '/disconnect', hint: 'forget a saved API key', run: openDisconnect },
     { name: '/agent', hint: 'switch Build / Plan', run: () => setAgent(saved.agent === 'build' ? 'plan' : 'build') },
     { name: '/undo', hint: "undo zer0's last file change", run: undoLast },
-    { name: '/rewind', hint: 'undo the whole last turn (files and conversation)', run: rewind },
+    { name: '/rewind', hint: 'go back to before an earlier prompt (files and conversation)', run: openRewind },
     { name: '/auto', hint: 'toggle auto-approve', run: toggleAuto },
     { name: '/clear', hint: 'clear the conversation (same session)', run: () => { saved.entries = []; saved.messages = saved.messages.slice(0, 1); refresh(); } },
     { name: '/compact', hint: 'summarise the conversation to free up context', run: () => void doCompact() },
@@ -1035,7 +1075,7 @@ export function App(opts: TuiOptions) {
       if (k === 'l') return openSessions();
       if (k === 'n') return startNew();
       if (k === 'u') return undoLast();
-      if (k === 'r') return rewind();
+      if (k === 'r') return openRewind();
       if (k === 'a') return toggleAuto();
       if (k === 'h' || k === '?') return openHelp();
       if (k === 'q') return exit();
@@ -1046,6 +1086,9 @@ export function App(opts: TuiOptions) {
     if (key.ctrl && input === 'r') return openHistory();
     if (key.escape) {
       if (abort.current) return void abort.current.abort();
+      // esc twice on an empty prompt: rewind (Claude Code).
+      if (!value && Date.now() - lastEsc.current < 800) return openRewind();
+      lastEsc.current = Date.now();
       return setInput('');
     }
     if (suggestions.length) {

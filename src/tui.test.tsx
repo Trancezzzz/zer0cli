@@ -142,6 +142,9 @@ describe('TUI', () => {
     // Checkpoints: /rewind undoes the whole turn, file included, and puts the prompt back.
     await t.type('/rewind');
     await t.type('\r');
+    await t.until('Rewind to before…'); // a picker of earlier prompts, newest first
+    expect(t.screen()).toMatch(/make hello\.txt\s+last turn · 1 file/);
+    await t.type('\r');
     await t.until('Rewound the last turn: restored hello.txt');
     expect(existsSync(join(cwd, 'hello.txt'))).toBe(false);
     await t.until('> make hello.txt'); // the prompt is back in the box
@@ -199,6 +202,39 @@ describe('TUI', () => {
     expect(t.screen()).not.toMatch(/more lines below/);
     expect(t.screen().split('\n')).toHaveLength(23);
     app.unmount();
+  }, 30_000);
+
+  it('esc esc rewinds to before an earlier prompt, undoing every file change since', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'zer0-tui-'));
+    const providers = await fakeModel(); // turn 1 writes hello.txt, turn 2 only answers
+    const t = terminal();
+    const app = render(<App providers={providers} tools={createTools(cwd)} cwd={cwd} version="9.9.9" model="demo/fast" autoApprove={true} project={null} />, {
+      stdout: t.stdout as unknown as NodeJS.WriteStream,
+      stdin: t.stdin as unknown as NodeJS.ReadStream,
+      debug: true,
+      exitOnCtrlC: false,
+      patchConsole: false,
+    });
+    try {
+      await t.until('a coding agent in your terminal');
+      for (const p of ['first ask', 'second ask']) {
+        await t.until('Try "find and fix');
+        await t.type(p);
+        await t.type('\r');
+        await t.until(new RegExp(`${p}[\\s\\S]*now says hi[\\s\\S]*Try "find and fix`));
+      }
+      expect(existsSync(join(cwd, 'hello.txt'))).toBe(true);
+      await t.type('\x1b');
+      await t.type('\x1b');
+      await t.until('Rewind to before…');
+      await t.type('\x1b[B'); // down: "first ask", 2 turns back
+      await t.type('\r');
+      await t.until('Rewound 2 turns: restored hello.txt');
+      expect(existsSync(join(cwd, 'hello.txt'))).toBe(false);
+      await t.until('> first ask');
+    } finally {
+      app.unmount();
+    }
   }, 30_000);
 
   it('compacts by itself when the context is nearly full, and ctrl+r finds earlier prompts', async () => {
