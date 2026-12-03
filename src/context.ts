@@ -41,9 +41,18 @@ export function fitContext(messages: Message[], maxChars: number): Message[] {
   return out;
 }
 
-/** Context budget in characters for a model: local models get far less room than cloud ones. */
-export function contextBudget(kind: 'gguf' | undefined, env: NodeJS.ProcessEnv = process.env): number {
+/** Local models' real context sizes (tokens), learned when they load. */
+const learned = new Map<string, number>();
+export const learnContext = (model: string, tokens: number) => void learned.set(model, tokens);
+
+/**
+ * Context budget in characters for a model. A local model's real size once known (minus room for the
+ * reply, ~3.5 characters a token); before that, a safe guess. Cloud models have far more room.
+ */
+export function contextBudget(kind: 'gguf' | undefined, env: NodeJS.ProcessEnv = process.env, model?: string): number {
   const set = Number(env['ZER0_CONTEXT_CHARS']);
   if (set > 0) return set;
+  const tokens = model ? learned.get(model) : undefined;
+  if (kind === 'gguf' && tokens) return Math.max(8_000, Math.floor((tokens - Math.min(2048, tokens / 4)) * 3.5));
   return kind === 'gguf' ? 16_000 : 400_000; // ~8K-token local context (minus room for the reply) vs ~128K+ for cloud models
 }

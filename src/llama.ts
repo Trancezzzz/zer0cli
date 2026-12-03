@@ -92,6 +92,8 @@ const safeJson = (s: string): unknown => {
   }
 };
 
+/** Context to ask for at most (tokens): more fits more history, but costs memory and speed. ZER0_LOCAL_CONTEXT overrides. */
+const MAX_CONTEXT = 32_768;
 const OOM = /OutOf(Device|Host)Memory|out of (device |video |gpu )?memory|failed to allocate|cudaMalloc/i;
 
 // One model stays loaded between messages (loading takes seconds).
@@ -114,15 +116,24 @@ async function load(m: LocalModel, onStatus?: (s: string) => void) {
     loaded = null;
   }
   onStatus?.(`Loading ${m.name}`);
-  // GPU first; if it doesn't fit, a shorter context, then the CPU.
-  for (const [gpuLayers, contextSize] of [['auto', 8192], ['auto', 4096], [0, 4096]] as const) {
+  // GPU first, with as much context as the model was trained for (up to MAX_CONTEXT) and memory
+  // allows; if it doesn't fit, shorter contexts, then the CPU.
+  for (const gpuLayers of ['auto', 0] as const) {
     let model: LlamaModel | null = null;
     try {
       model = await llama.loadModel({ modelPath: m.path, gpuLayers });
-      const context = await model.createContext({ contextSize: { max: contextSize } });
-      // One sequence for the model's lifetime: reused every turn (it also keeps the shared prefix cached).
-      loaded = { id: m.id, model, context, sequence: context.getSequence() };
-      return loaded;
+      const most = Math.min(model.trainContextSize || 8192, Number(process.env['ZER0_LOCAL_CONTEXT']) || MAX_CONTEXT);
+      const sizes = [...new Set([most, Math.min(most, 16384), Math.min(most, 8192), 4096])];
+      for (const size of sizes) {
+        try {
+          const context = await model.createContext({ contextSize: { min: Math.min(2048, size), max: size } });
+          // One sequence for the model's lifetime: reused every turn (it also keeps the shared prefix cached).
+          loaded = { id: m.id, model, context, sequence: context.getSequence() };
+          return loaded;
+        } catch (err) {
+          if (!OOM.test(String((err as Error)?.message ?? err)) || size === sizes.at(-1)) throw err;
+        }
+      }
     } catch (err) {
       await model?.dispose().catch(() => {});
       if (!OOM.test(String((err as Error)?.message ?? err)) || gpuLayers === 0) throw err;
@@ -168,6 +179,7 @@ export async function localChat(
       toolCalls: calls.map((c, i) => ({ id: `call_${Date.now().toString(36)}_${i}`, type: 'function', function: { name: c.functionName, arguments: JSON.stringify(dropNulls(c.params ?? {})) } })),
       usage: { prompt_tokens: sequence.tokenMeter.usedInputTokens - before.input, completion_tokens: sequence.tokenMeter.usedOutputTokens - before.output },
       finish: calls.length ? 'tool_calls' : res.metadata.stopReason,
+      contextTokens: loaded!.context.contextSize,
     };
   } finally {
     chat.dispose({ disposeSequence: false });

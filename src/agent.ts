@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { platform, release } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { chat, type Message, type Part } from './api';
-import { contextBudget, fitContext } from './context';
+import { contextBudget, fitContext, learnContext } from './context';
 import { runLocal } from './local-worker';
 import { ruleFor, type Rules } from './permissions';
 import { runHooks, type Hooks } from './hooks';
@@ -142,18 +142,19 @@ async function turn(providers: Provider[], session: Session, baseTools: Tool[], 
   // The main agent can hand research to a helper; helpers can't start helpers of their own.
   const tools = depth === 0 ? [...baseTools, taskTool(providers, session, baseTools, io)] : baseTools;
   const byName = new Map(tools.map((t) => [t.spec.function.name, t]));
-  const budget = contextBudget(target.provider.kind);
   let lastCall = '';
   let repeats = 0;
   const changed = new Set<string>(); // files changed this turn, checked before the model may finish
   let checks = 0;
   for (let step = 0; step < maxSteps; step++) {
     // Only what is sent is trimmed to fit; the session keeps the full history.
-    const req = { messages: fitContext(session.messages, budget), tools: tools.map((t) => t.spec) };
+    // Re-read each step: a local model's real context size is learned when it loads.
+    const req = { messages: fitContext(session.messages, contextBudget(target.provider.kind, process.env, session.model)), tools: tools.map((t) => t.spec) };
     const turn =
       target.provider.kind === 'gguf'
         ? await runLocal(target.model, req, { text: io.text, reasoning: io.reasoning, status: io.status }, signal)
         : await chat(target.provider, { model: target.model, ...req }, { text: io.text, reasoning: io.reasoning }, signal);
+    if (turn.contextTokens) learnContext(session.model, turn.contextTokens);
     if (turn.usage) {
       session.usage.input += turn.usage.prompt_tokens;
       session.usage.output += turn.usage.completion_tokens;
@@ -248,7 +249,7 @@ export async function compact(providers: Provider[], session: Session, signal: A
     content:
       'Summarise this conversation so it can continue without the full history: the goal, what has been done (files changed and how), decisions made, open problems, and the next steps. Be specific: paths, names, commands. Plain text, under 300 words.',
   };
-  const req = { messages: fitContext([...session.messages, ask], contextBudget(target.provider.kind)) };
+  const req = { messages: fitContext([...session.messages, ask], contextBudget(target.provider.kind, process.env, session.model)) };
   const turn =
     target.provider.kind === 'gguf' ? await runLocal(target.model, req, {}, signal) : await chat(target.provider, { model: target.model, ...req }, {}, signal);
   const summary = turn.text.trim();

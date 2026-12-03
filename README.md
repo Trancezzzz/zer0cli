@@ -60,6 +60,7 @@ zer0 -m anthropic/claude-sonnet-5-5 "review src/"
 | `# note` | remember it for this project (added to ZER0.md) |
 | `ctrl+p` | command palette |
 | `ctrl+o` | the full output of the latest command |
+| `alt+v` (`ctrl+v`) | paste an image from the clipboard (a screenshot) |
 | `ctrl+r` | search what you typed before |
 | `esc esc` | rewind to before an earlier prompt |
 | `ctrl+x` then `m` / `c` / `l` / `n` / `u` / `a` | models · connect · sessions · new · undo · auto-approve |

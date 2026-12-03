@@ -1,5 +1,11 @@
 # What's new in zer0
 
+## 0.24.0
+- **Local models start instantly after the first time**: the helper that runs downloaded models now stays running between zer0 sessions with the model loaded (the second run of a task went from 18 s to 1 s). It quits by itself after 15 idle minutes; ZER0_KEEP_ALIVE sets the minutes (0: quit with zer0). It only listens on this computer and only answers zer0 (random token).
+- **Local models use their real context size**: up to 32K tokens when the model supports it and memory allows (was a fixed 8K), and zer0 budgets from the size actually loaded, so long sessions compact far less (about 107,000 characters of history instead of 16,000 with Qwen 3.5 4B). ZER0_LOCAL_CONTEXT caps it.
+- **Paste screenshots**: alt+v (or ctrl+v where the terminal passes it through) attaches the image on the clipboard as [Image #1], like Claude Code.
+- **`pnpm smoke`**: before a release, runs a real task on a real (local) model and checks the result: files written, straight quotes, the program runs, types check.
+
 ## 0.23.0
 - **GitHub, npm and PyPI links work fully**: GitHub issue, pull request and file pages are drawn by JavaScript (reading them gave blank lines or menus) and npm refuses automated readers. zer0 now reads them through their official APIs: repositories with their README, files, folders, issues and pull requests with comments and changed files, releases, commits, gists, and npm / PyPI packages (version, dependencies, README).
 - Set `GITHUB_TOKEN` for private repositories and higher rate limits (sent only to api.github.com). The model also knows it can use the `gh` command when it's installed and signed in.

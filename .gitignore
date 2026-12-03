@@ -2,3 +2,4 @@ node_modules/
 dist/
 *.log
 test-fixtures/verify-tmp/
+test-fixtures/smoke-*/

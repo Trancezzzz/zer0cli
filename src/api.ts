@@ -25,6 +25,8 @@ export interface Turn {
   toolCalls: ToolCall[];
   usage?: { prompt_tokens: number; completion_tokens: number };
   finish: string | null;
+  /** A local model's real context size in tokens (it decides how much history fits). */
+  contextTokens?: number;
 }
 
 /** Splits an SSE byte stream into the JSON payloads of its `data:` lines. */

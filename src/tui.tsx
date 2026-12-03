@@ -12,7 +12,8 @@ import { projectFiles, READ_ONLY, runShell, type Tool } from './tools';
 import { listRules, loadRules, saveRule, suggestRule } from './permissions';
 import { loadCommands, runCustom } from './commands';
 import { loadHooks } from './hooks';
-import { bar, contextUsage, copyToClipboard, rememberNote, sessionMarkdown } from './session-tools';
+import { bar, clipboardImage, contextUsage, copyToClipboard, rememberNote, sessionMarkdown } from './session-tools';
+import { tmpdir } from 'node:os';
 import { runDoctor } from './doctor';
 import { updateNotice } from './update';
 import { contextBudget } from './context';
@@ -143,6 +144,8 @@ export function App(opts: TuiOptions) {
   const [leader, setLeader] = useState(false);
   const lastCtrlC = useRef(0);
   const lastEsc = useRef(0);
+  // Pasted screenshots: "[Image #1]" in the prompt → the saved PNG.
+  const pasted = useRef(new Map<string, string>());
   // This turn: characters received (≈ tokens × 4) and its verb.
   const turnChars = useRef(0);
   const verb = useRef('Thinking');
@@ -242,7 +245,9 @@ export function App(opts: TuiOptions) {
     if (!saved.entries.some((e) => e.kind === 'user')) saved.title = titleFrom(text);
     add({ kind: 'user', text });
     // @path mentions: text files go in as their contents, images as images.
-    const message = withAttachments([...notes.current, text].join('\n\n'), cwd, saved.agent === 'plan' ? PLAN_NOTE : '');
+    // [Image #1] placeholders from pasted screenshots become real image attachments.
+    const withImages = text.replace(/\[Image #(\d+)\]/g, (m) => (pasted.current.has(m) ? `@${pasted.current.get(m)}` : m));
+    const message = withAttachments([...notes.current, withImages].join('\n\n'), cwd, saved.agent === 'plan' ? PLAN_NOTE : '');
     notes.current = [];
     // A checkpoint: where this turn starts, and every file it changes (for /rewind).
     setScroll(0);
@@ -330,7 +335,7 @@ export function App(opts: TuiOptions) {
       if (!ctrl.signal.aborted && Date.now() - started > 30_000 && !process.env['ZER0_NO_BELL']) process.stdout.write('\x07');
       const next = queue.current.shift();
       if (next) setTimeout(() => void ask(next), 0);
-      else if (!ctrl.signal.aborted && !process.env['ZER0_NO_AUTO_COMPACT'] && saved.messages.length >= 4 && contextUsage(saved.messages).total >= 0.9 * contextBudget(route(providers, saved.model)?.provider.kind)) {
+      else if (!ctrl.signal.aborted && !process.env['ZER0_NO_AUTO_COMPACT'] && saved.messages.length >= 4 && contextUsage(saved.messages).total >= 0.9 * contextBudget(route(providers, saved.model)?.provider.kind, process.env, saved.model)) {
         setTimeout(() => void doCompact(true), 0);
       }
     }
@@ -627,6 +632,7 @@ export function App(opts: TuiOptions) {
         ['ctrl+p', 'command palette'],
         ['ctrl+r', 'search what you typed before'],
         ['ctrl+o', 'the full output of the latest command'],
+        ['alt+v (ctrl+v)', 'paste an image from the clipboard (a screenshot)'],
         ['ctrl+x then m / c / l / n / u / r / a', 'models · connect · sessions · new · undo · rewind turn · auto-approve'],
         ['ctrl+c', 'stop · clear the prompt · twice to quit'],
         ['esc esc', 'rewind to before an earlier prompt'],
@@ -797,7 +803,7 @@ export function App(opts: TuiOptions) {
   // --- context and permissions panels -----------------------------------------------------------
   function openContext() {
     const target = route(providers, saved.model);
-    const budget = contextBudget(target?.provider.kind);
+    const budget = contextBudget(target?.provider.kind, process.env, saved.model);
     const u = contextUsage(saved.messages);
     const k = (n: number) => `~${Math.round(n / 4 / 100) / 10}K tokens`;
     const row = (label: string, n: number): DialogItem => ({ label, hint: `${k(n)} · ${Math.round((n / budget) * 100)}%`, group: 'What fills it', run: () => openContext() });
@@ -1124,6 +1130,21 @@ export function App(opts: TuiOptions) {
     if (key.ctrl && input === 'x') return void setLeader(true);
     if (key.ctrl && input === 'p') return openPalette();
     if (key.ctrl && input === 'r') return openHistory();
+    // Paste an image from the clipboard (alt+v on Windows, where the terminal keeps ctrl+v for text).
+    if ((key.ctrl || key.meta) && input === 'v') {
+      say('Reading the clipboard…');
+      // A folder without spaces, so the attachment path survives as one word.
+      const dir = /\s/.test(tmpdir()) ? join(cwd, '.zer0', 'pasted') : join(tmpdir(), 'zer0-pasted');
+      void clipboardImage(dir).then((file) => {
+        if (!file) return say('No image on the clipboard: copy a screenshot first');
+        const label = `[Image #${pasted.current.size + 1}]`;
+        pasted.current.set(label, file.split('\\').join('/'));
+        const at = value.slice(0, cursor);
+        setInput(`${at}${at && !at.endsWith(' ') ? ' ' : ''}${label} ${value.slice(cursor)}`, at.length + label.length + (at && !at.endsWith(' ') ? 2 : 1));
+        say(`Attached ${label}`);
+      });
+      return;
+    }
     if (key.ctrl && input === 'o') return openOutput();
     if (key.escape) {
       if (abort.current) return void abort.current.abort();
@@ -1290,7 +1311,7 @@ export function App(opts: TuiOptions) {
             ? style.gray('esc to interrupt')
             : style.gray(opts.fullscreen ? 'pgup/pgdn scroll · ? for shortcuts' : '? for shortcuts');
   // How full the model's context is (what's sent each turn), like Claude Code's meter.
-  const ctxPct = saved.messages.length > 1 ? Math.round((contextUsage(saved.messages).total / contextBudget(route(providers, saved.model)?.provider.kind)) * 100) : 0;
+  const ctxPct = saved.messages.length > 1 ? Math.round((contextUsage(saved.messages).total / contextBudget(route(providers, saved.model)?.provider.kind, process.env, saved.model)) * 100) : 0;
   const ctxText = ctxPct ? ` · ${ctxPct}% context` : '';
   const ctxShown = ctxPct >= 90 ? style.red(`${ctxText} (/compact)`) : ctxPct >= 70 ? style.yellow(ctxText) : style.gray(ctxText);
   const statusRight = `${style.gray(saved.model || 'no model yet')}${tokens ? style.gray(` · ${tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : tokens} tokens`) : ''}${ctxShown} ${style.gray('·')} ${badge}`;

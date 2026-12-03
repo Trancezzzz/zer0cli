@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import type { Message } from './api';
@@ -71,4 +71,33 @@ export function rememberNote(cwd: string, note: string): string {
   const before = existsSync(path) ? readFileSync(path, 'utf8') : '# Notes for zer0\n';
   writeFileSync(path, `${before.replace(/\s*$/, '')}\n- ${note.trim()}\n`);
   return file;
+}
+
+/**
+ * The image on the clipboard (a screenshot…), saved as a PNG; null when there's none. Terminals only
+ * paste text, so this asks the system: PowerShell on Windows, osascript on macOS, wl-paste / xclip on Linux.
+ */
+export function clipboardImage(dir: string): Promise<string | null> {
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `zer0-paste-${Date.now()}.png`);
+  const q = (s: string) => s.replace(/'/g, "''");
+  const [cmd, args] =
+    process.platform === 'win32'
+      ? ['powershell.exe', ['-NoProfile', '-STA', '-Command', `Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $i = [Windows.Forms.Clipboard]::GetImage(); if ($i) { $i.Save('${q(file)}', [Drawing.Imaging.ImageFormat]::Png) }`]]
+      : process.platform === 'darwin'
+        ? ['osascript', ['-e', `set f to open for access POSIX file "${file}" with write permission`, '-e', 'try', '-e', 'write (the clipboard as «class PNGf») to f', '-e', 'end try', '-e', 'close access f']]
+        : ['sh', ['-c', `(wl-paste --type image/png 2>/dev/null || xclip -selection clipboard -t image/png -o 2>/dev/null) > '${file.replace(/'/g, "'\\''")}'`]];
+  return new Promise((done) => {
+    const p = spawn(cmd as string, args as string[], { stdio: 'ignore', windowsHide: true });
+    p.on('error', () => done(null));
+    p.on('close', () => {
+      try {
+        if (statSync(file).size > 0) return done(file);
+      } catch {
+        /* nothing saved */
+      }
+      rmSync(file, { force: true });
+      done(null);
+    });
+  });
 }
