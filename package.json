@@ -1,7 +1,7 @@
 {
-  "name": "@zer0bot/cli",
-  "version": "0.20.2",
-  "description": "zer0: a coding agent in your terminal, using any model connected in zer0bot",
+  "name": "zer0cli",
+  "version": "0.21.0",
+  "description": "zer0: a coding agent in your terminal. Any model: cloud providers with your own key, or local ones.",
   "type": "module",
   "bin": {
     "zer0": "./dist/zer0.mjs"
@@ -15,21 +15,34 @@
   "scripts": {
     "build": "node build.mjs",
     "typecheck": "tsc -p .",
+    "lint": "eslint .",
     "test": "vitest run"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/node": "^24.0.0",
     "@types/react": "^19.3.3",
-    "@zer0bot/tools": "workspace:*",
     "esbuild": "^0.28.2",
+    "eslint": "^10.16.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.14.0",
     "ink": "^8.0.0",
     "node-llama-cpp": "3.22.4",
     "playwright": "1.65.1",
     "react": "^19.3.1",
     "string-width": "^9.0.0",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.74.0",
     "vitest": "^5.1.2",
     "wrap-ansi": "^10.0.2",
     "zod": "4.6.7"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Trancezzzz/zer0cli.git"
+  },
+  "license": "MIT",
+  "private": true,
+  "packageManager": "pnpm@11.6.0"
 }

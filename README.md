@@ -10,12 +10,12 @@ Install it with one line (needs Node.js 20+; no admin rights):
 
 ```powershell
 # Windows (PowerShell)
-irm https://raw.githubusercontent.com/Trancezzzz/zer0bot/master/install.ps1 | iex
+irm https://raw.githubusercontent.com/Trancezzzz/zer0cli/main/install.ps1 | iex
 ```
 
 ```sh
 # macOS and Linux
-curl -fsSL https://raw.githubusercontent.com/Trancezzzz/zer0bot/master/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Trancezzzz/zer0cli/main/install.sh | sh
 ```
 
 The script downloads `zer0.mjs` from the latest release, checks its SHA-256, adds a `zer0` command

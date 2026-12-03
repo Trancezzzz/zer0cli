@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fetchReadable, webSearch, type SearchConfig } from '@zer0bot/tools/src/web';
+import { fetchReadable, webSearch, type SearchConfig } from './web-core';
 import { configDir } from './config';
 import type { Tool } from './tools';
 

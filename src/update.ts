@@ -9,7 +9,7 @@ import { loadState, saveState } from './config';
  * replaces with the latest release (SHA-256 checked) and the zer0bot app only ever upgrades. The
  * `zer0` command runs that copy.
  */
-const BASE = 'https://github.com/Trancezzzz/zer0bot/releases/latest/download';
+const BASE = 'https://github.com/Trancezzzz/zer0cli/releases/latest/download';
 
 /** The version stamped on a build's first lines ("// zer0 1.2.3"), or null for older builds. */
 export const versionOf = (head: string) => /^\/\/ zer0 (\d+\.\d+\.\d+)/m.exec(head)?.[1] ?? null;
