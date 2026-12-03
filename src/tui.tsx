@@ -1069,14 +1069,14 @@ export function App(opts: TuiOptions) {
     <>
       <Static items={p.items}>{(item) => <Text key={item.key}>{item.text}</Text>}</Static>
       <Box flexDirection="column" width={width + 2} paddingX={1}>
-        {liveShown.length > 0 && (
+        {!dialog && liveShown.length > 0 && (
           <Box flexDirection="column" marginTop={1}>
             {liveShown.map((l, i) => (
               <Text key={i}>{l || ' '}</Text>
             ))}
           </Box>
         )}
-        {busy && !approval && (
+        {busy && !approval && !dialog && (
           <Box marginTop={1}>
             <Text>
               {style.accent(SPINNER[tick % SPINNER.length]!)} {style.lavender(busy.label === 'Thinking' ? 'Thinking…' : busy.label)}
@@ -1212,28 +1212,28 @@ function mark(label: string, filter: string, on: boolean): string {
 const keys = (pairs: [string, string][]) => pairs.map(([k, v]) => `${style.lavender(k)} ${style.ash(v)}`).join(style.ash('  ·  '));
 
 /**
- * A centred obsidian panel (models, connect, sessions, commands, MCP, skills, plugins, key entry).
- * zer0 draws inline at the bottom of the terminal, so blank lines under the panel lift it to the
- * middle of the screen while it's open.
+ * An obsidian panel (models, connect, sessions, commands, MCP, skills, plugins, key entry), drawn
+ * full width under the conversation like Claude Code's. zer0 redraws this area in place, so it must
+ * always fit in the window: if it were taller, the terminal would scroll mid-redraw and leave copies
+ * of the frame behind. The list gets whatever rows the window has left.
  */
 function DialogView({ dialog, filter, sel, rows: termRows, width }: { dialog: NonNullable<Dialog>; filter: string; sel: number; rows: number; width: number }) {
-  const w = Math.min(width - 2, 88);
+  const w = width;
   const inner = w - 6; // border + padding
   const shown = filterItems(dialog.items, filter);
-  const rows = Math.max(3, Math.min(termRows - 16, 14));
+  const noteLines = dialog.note ? dialog.note.split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length / inner)), 0) : 0;
+  // Fixed lines: margin, frame (2), title, note, blank, search + blank, "more" markers (2), blank + footer,
+  // up to 3 group headers, and one spare so the cursor line never scrolls the window.
+  const fixed = 1 + 2 + 1 + noteLines + 1 + 2 + 2 + 2 + 3 + 1;
+  const rows = Math.max(3, Math.min(termRows - fixed, 14));
   const start = Math.max(0, Math.min(sel - Math.floor(rows / 2), shown.length - rows));
   const visible = shown.slice(start, start + rows);
-  const noteLines = dialog.note ? dialog.note.split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length / inner)), 0) : 0;
-  const headers = visible.filter((it, i) => it.group && it.group !== (visible[i - 1] ?? shown[start - 1])?.group).length;
-  // Rough height: frame, title, note, search, rows, headers, "more" markers, footer.
-  const height = 4 + 1 + noteLines + (dialog.input ? 4 + (dialog.input.note ? 2 : 0) + (dialog.input.error ? 1 : 0) : 3 + Math.max(1, visible.length) + headers + (start > 0 ? 1 : 0) + (start + rows < shown.length ? 1 : 0)) + 2;
-  const below = Math.max(0, Math.floor((termRows - height) / 2) - 1);
   const footer = dialog.input
     ? keys([['enter', 'continue'], ['esc', 'cancel']])
     : keys([['↑↓', 'move'], ['enter', 'choose'], ['type', 'to search'], ['esc', 'close']]);
   return (
-    <Box flexDirection="column" width={width} alignItems="center" marginTop={1}>
-      <Box flexDirection="column" width={w} borderStyle="round" borderColor={theme.obsidianEdge} backgroundColor={theme.obsidian} paddingX={2} paddingY={1}>
+    <Box flexDirection="column" width={width} marginTop={1}>
+      <Box flexDirection="column" width={w} borderStyle="round" borderColor={theme.obsidianEdge} backgroundColor={theme.obsidian} paddingX={2}>
         <Box justifyContent="space-between">
           <Text>
             {style.accent('◆ ')}
@@ -1292,7 +1292,6 @@ function DialogView({ dialog, filter, sel, rows: termRows, width }: { dialog: No
         <Text> </Text>
         <Text wrap="truncate">{footer}</Text>
       </Box>
-      {below > 0 && <Box height={below} />}
     </Box>
   );
 }

@@ -13,7 +13,7 @@ import type { SavedSession } from './sessions';
 const strip = (s: string) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ''); // eslint-disable-line no-control-regex
 
 /** The real TUI in a fake 120x34 terminal: write keys to stdin, read the latest frame. */
-function terminal() {
+function terminal(rows = 34) {
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => stdin, ref: () => stdin, unref: () => stdin });
   let frame = '';
   const stdout = Object.assign(
@@ -23,7 +23,7 @@ function terminal() {
         done();
       },
     }),
-    { columns: 120, rows: 34, isTTY: true },
+    { columns: 120, rows, isTTY: true },
   );
   return {
     stdin,
@@ -145,6 +145,26 @@ describe('TUI', () => {
     expect(existsSync(join(cwd, 'hello.txt'))).toBe(false);
     await t.until('> make hello.txt'); // the prompt is back in the box
     app.unmount();
+  }, 20_000);
+
+  it('keeps a long panel inside a short terminal (taller would scroll and leave copies of the frame)', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'zer0-tui-'));
+    for (const rows of [18, 24]) {
+      const t = terminal(rows);
+      const app = render(<App providers={[]} tools={createTools(cwd)} cwd={cwd} version="9.9.9" model={null} autoApprove={false} project={null} />, {
+        stdout: t.stdout as unknown as NodeJS.WriteStream,
+        stdin: t.stdin as unknown as NodeJS.ReadStream,
+        debug: true,
+        exitOnCtrlC: false,
+        patchConsole: false,
+      });
+      const screen = (await t.until('Connect a provider')).split('\n');
+      const title = screen.findIndex((l) => l.includes('Connect a provider'));
+      const top = screen.slice(0, title).findLastIndex((l) => l.includes('╭'));
+      expect(screen.length - top + 1).toBeLessThan(rows); // the redrawn part, with its top margin
+      expect(screen.join('\n')).toMatch(/↓ \d+ more/); // the rest of the list scrolls
+      app.unmount();
+    }
   }, 20_000);
 
   it('saves the session when quitting with ctrl+c twice, for the "resume with" hint', async () => {
