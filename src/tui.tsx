@@ -14,6 +14,7 @@ import { loadCommands, runCustom } from './commands';
 import { loadHooks } from './hooks';
 import { bar, contextUsage, copyToClipboard, rememberNote, sessionMarkdown } from './session-tools';
 import { runDoctor } from './doctor';
+import { updateNotice } from './update';
 import { contextBudget } from './context';
 import { withAttachments } from './attach';
 import { createMcp, saveMcpServer, type Mcp, type McpStatus } from './mcp';
@@ -173,6 +174,8 @@ export function App(opts: TuiOptions) {
   }, [cwd, pluginTick, mcpConfigTick]);
   const mcpStatus = (): McpStatus[] => mcpRef.current?.list() ?? [];
   useEffect(() => void projectFiles(cwd).then(setFiles), [cwd]);
+  // Once a day: a newer zer0 is out? (like Claude Code's update notice)
+  useEffect(() => void updateNotice(version).then((n) => n && add({ kind: 'info', text: n })), []); // eslint-disable-line react-hooks/exhaustive-deps -- once, on start
   // First run: nothing connected → connect a provider; connected but no model chosen → pick one.
   useEffect(() => {
     if (opts.pickSession) return openSessions(true);
@@ -315,6 +318,9 @@ export function App(opts: TuiOptions) {
       if (!ctrl.signal.aborted && Date.now() - started > 30_000 && !process.env['ZER0_NO_BELL']) process.stdout.write('\x07');
       const next = queue.current.shift();
       if (next) setTimeout(() => void ask(next), 0);
+      else if (!ctrl.signal.aborted && !process.env['ZER0_NO_AUTO_COMPACT'] && saved.messages.length >= 4 && contextUsage(saved.messages).total >= 0.9 * contextBudget(route(providers, saved.model)?.provider.kind)) {
+        setTimeout(() => void doCompact(true), 0);
+      }
     }
   }
 
@@ -359,12 +365,12 @@ export function App(opts: TuiOptions) {
     notes.current.push(`(I undid your last change to ${rel}; it is back to how it was before.)`);
   }
 
-  async function doCompact() {
-    if (busy) return say('Wait for zer0 to finish first');
+  async function doCompact(auto = false) {
+    if (busy && !auto) return say('Wait for zer0 to finish first');
     if (saved.messages.length < 4) return say('Nothing to compact yet');
     const ctrl = new AbortController();
     abort.current = ctrl;
-    setBusy({ since: Date.now(), label: 'Compacting the conversation' });
+    setBusy({ since: Date.now(), label: auto ? 'The context is nearly full: compacting the conversation' : 'Compacting the conversation' });
     try {
       const summary = await compact(providers, agentSession(), ctrl.signal);
       add({ kind: 'info', text: `Compacted: the conversation now continues from a ${summary.split(/\s+/).length}-word summary.` });
@@ -588,6 +594,7 @@ export function App(opts: TuiOptions) {
         ['pgup / pgdn', 'scroll (full screen)'],
         ['esc', 'interrupt zer0 · close · clear the prompt'],
         ['ctrl+p', 'command palette'],
+        ['ctrl+r', 'search what you typed before'],
         ['ctrl+x then m / c / l / n / u / r / a', 'models · connect · sessions · new · undo · rewind turn · auto-approve'],
         ['ctrl+c', 'stop · clear the prompt · twice to quit'],
       ].map(([k, d]) => ({ label: k!, hint: d, run: () => {} })),
@@ -695,6 +702,17 @@ export function App(opts: TuiOptions) {
   ];
   // Your own commands (.zer0/commands/*.md, plugins…); built-in names win.
   const custom = useMemo(() => loadCommands(cwd, undefined, pluginCommandDirs(plugins)).filter((c) => !COMMANDS.some((b) => b.name === c.name)), [cwd, plugins]); // eslint-disable-line react-hooks/exhaustive-deps -- COMMANDS names are fixed
+
+  /** Ctrl+R: everything you've typed in this folder, newest first; enter puts it back in the prompt. */
+  function openHistory() {
+    const earlier = listSessions(cwd).flatMap((x) => x.entries.flatMap((e) => (e.kind === 'user' ? [e.text] : [])).reverse());
+    const all = [...new Set([...[...history].reverse(), ...earlier])].slice(0, 300);
+    openDialog({
+      title: 'Search your prompts',
+      note: all.length ? undefined : 'Nothing typed in this folder yet.',
+      items: all.map((t): DialogItem => ({ label: t.replace(/\s+/g, ' ').slice(0, 200), run: () => setInput(t) })),
+    });
+  }
 
   // --- context and permissions panels -----------------------------------------------------------
   function openContext() {
@@ -1025,6 +1043,7 @@ export function App(opts: TuiOptions) {
     }
     if (key.ctrl && input === 'x') return void setLeader(true);
     if (key.ctrl && input === 'p') return openPalette();
+    if (key.ctrl && input === 'r') return openHistory();
     if (key.escape) {
       if (abort.current) return void abort.current.abort();
       return setInput('');

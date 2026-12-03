@@ -8,6 +8,8 @@ import { serveLocalWorker } from './local-worker';
 import { findSession, listSessions } from './sessions';
 import { connectMcp } from './mcp';
 import { runMcpCommand } from './mcp-cli';
+import { update } from './update';
+import { fileURLToPath } from 'node:url';
 import { loadPlugins, loadSkills, pluginCommandDirs, skillTool } from './extensions';
 import { loadCommands, runCustom } from './commands';
 import { loadRules, saveRule, suggestRule } from './permissions';
@@ -33,6 +35,7 @@ Usage:
   git diff | zer0 "write a commit message"
   zer0 -m anthropic/claude-sonnet-5-5 …   pick a model (see --models)
   zer0 mcp …                    manage MCP servers (zer0 mcp help)
+  zer0 update                   install the latest zer0
 
 Options:
   -m, --model <id>   model to use (provider/model)
@@ -148,6 +151,15 @@ function readPiped(firstMs: number): Promise<string> {
 async function main() {
   // The background helper that runs downloaded models (started by zer0 itself on zer0bot's runtime).
   if (process.argv.includes('--local-worker')) return serveLocalWorker();
+  if (process.argv[2] === 'update' || process.argv[2] === 'upgrade') {
+    try {
+      await update({ current: version, running: fileURLToPath(import.meta.url) });
+    } catch (err) {
+      console.error(red(err instanceof Error ? err.message : String(err)));
+      process.exitCode = 1;
+    }
+    return;
+  }
   if (process.argv[2] === 'mcp') return void (process.exitCode = await runMcpCommand(process.argv.slice(3), process.cwd()));
   const args = parseArgs(process.argv.slice(2));
   if (args.help) return void console.log(HELP);

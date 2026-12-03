@@ -16,7 +16,8 @@ await build({
   define: { 'process.env.NODE_ENV': '"production"', ZER0_VERSION: JSON.stringify(version) },
   // Ink loads React DevTools only when debugging; an empty stand-in keeps it out of the bundle.
   alias: { 'react-devtools-core': './src/devtools-stub.ts' },
-  // Some bundled CommonJS dependencies call require(); ESM output needs one made for it.
-  banner: { js: "#!/usr/bin/env node\nimport { createRequire as __zr } from 'node:module';\nconst require = __zr(import.meta.url);" },
+  // Some bundled CommonJS dependencies call require(); ESM output needs one made for it. The version line
+  // lets the app and `zer0 update` tell copies apart without running them.
+  banner: { js: `#!/usr/bin/env node\n// zer0 ${version}\nimport { createRequire as __zr } from 'node:module';\nconst require = __zr(import.meta.url);` },
   logLevel: 'info',
 });

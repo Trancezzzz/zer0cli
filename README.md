@@ -43,6 +43,7 @@ cd my-project
 zer0                              # interactive
 zer0 -c                           # continue the last session in this folder
 zer0 "fix the failing test"       # one task, plain output
+zer0 update                       # install the latest zer0
 zer0 --resume                     # pick an earlier session (or: zer0 --resume <id>, zer0 -c for the latest)
 zer0 --dangerously-skip-permissions   # never ask (block rules still apply); only somewhere disposable
 git diff | zer0 "write a commit message"

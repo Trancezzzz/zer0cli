@@ -102,6 +102,8 @@ export interface State {
   serverUrl?: string;
   /** zer0's screen: full (fills the window, like opencode) or inline (prints into the terminal, like Claude Code). */
   fullscreen?: boolean;
+  /** Last check for a newer zer0 (once a day). */
+  updateCheckedAt?: number;
   /** Names switched off in /mcp, /skills and /plugins (they stay configured). */
   mcpDisabled?: string[];
   skillsDisabled?: string[];

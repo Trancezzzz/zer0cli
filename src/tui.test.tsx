@@ -201,6 +201,34 @@ describe('TUI', () => {
     app.unmount();
   }, 30_000);
 
+  it('compacts by itself when the context is nearly full, and ctrl+r finds earlier prompts', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'zer0-tui-'));
+    const providers = await fakeModel();
+    process.env['ZER0_CONTEXT_CHARS'] = '400'; // a tiny context, so one turn fills it
+    const t = terminal();
+    const app = render(<App providers={providers} tools={createTools(cwd)} cwd={cwd} version="9.9.9" model="demo/fast" autoApprove={true} project={null} />, {
+      stdout: t.stdout as unknown as NodeJS.WriteStream,
+      stdin: t.stdin as unknown as NodeJS.ReadStream,
+      debug: true,
+      exitOnCtrlC: false,
+      patchConsole: false,
+    });
+    try {
+      await t.until('a coding agent in your terminal');
+      await t.type('make hello.txt please');
+      await t.type('\r');
+      await t.until(/Compacted: the conversation now continues/, 10_000);
+      await t.type('\x12'); // ctrl+r
+      await t.until('Search your prompts');
+      await t.type('hello');
+      await t.type('\r');
+      await t.until('> make hello.txt please'); // back in the prompt
+    } finally {
+      delete process.env['ZER0_CONTEXT_CHARS'];
+      app.unmount();
+    }
+  }, 30_000);
+
   it('ctrl+c clears typed text first, then quits leaving no prompt box behind', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'zer0-tui-'));
     const t = terminal();
