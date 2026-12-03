@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { platform, release } from 'node:os';
 import { join } from 'node:path';
 import { chat, type Message } from './api';
-import { localChat } from './llama';
+import { runLocal } from './local-worker';
 import { route, type Provider } from './config';
 import type { Tool, ToolResult } from './tools';
 
@@ -66,7 +66,7 @@ export async function runTurn(providers: Provider[], session: Session, tools: To
     const req = { messages: session.messages, tools: tools.map((t) => t.spec) };
     const turn =
       target.provider.kind === 'gguf'
-        ? await localChat(target.model, req, { text: io.text, reasoning: io.reasoning, status: io.status }, signal)
+        ? await runLocal(target.model, req, { text: io.text, reasoning: io.reasoning, status: io.status }, signal)
         : await chat(target.provider, { model: target.model, ...req }, { text: io.text, reasoning: io.reasoning }, signal);
     if (turn.usage) {
       session.usage.input += turn.usage.prompt_tokens;

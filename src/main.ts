@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { listAllModels } from './api';
 import { projectInstructions, runTurn, systemPrompt, type AgentIO, type Approval, type Session } from './agent';
 import { configDir, loadProviders, loadState, PRESETS, route, type Provider } from './config';
+import { serveLocalWorker } from './local-worker';
 import { createTools } from './tools';
 
 /** Stamped in by build.mjs from package.json. */
@@ -121,7 +122,27 @@ async function runOnce(providers: Provider[], session: Session, cwd: string, tas
   }
 }
 
+/**
+ * Text piped in (`git diff | zer0 "…"`). With a task given, stdin may be an empty pipe that never
+ * closes (IDEs, CI, some shells): if nothing arrives within `firstMs`, carry on without it.
+ */
+function readPiped(firstMs: number): Promise<string> {
+  return new Promise((resolve) => {
+    let s = '';
+    const done = () => {
+      clearTimeout(timer);
+      process.stdin.pause();
+      resolve(s);
+    };
+    const timer = Number.isFinite(firstMs) ? setTimeout(() => !s && done(), firstMs) : undefined;
+    process.stdin.on('data', (d) => (s += d));
+    process.stdin.on('end', done);
+  });
+}
+
 async function main() {
+  // The background helper that runs downloaded models (started by zer0 itself on zer0bot's runtime).
+  if (process.argv.includes('--local-worker')) return serveLocalWorker();
   const args = parseArgs(process.argv.slice(2));
   if (args.help) return void console.log(HELP);
   if (args.version) return void console.log(version);
@@ -140,13 +161,7 @@ async function main() {
   }
 
   const model = await pickModel(providers, args.model);
-  const piped = !process.stdin.isTTY
-    ? (await new Promise<string>((r) => {
-        let s = '';
-        process.stdin.on('data', (d) => (s += d));
-        process.stdin.on('end', () => r(s));
-      })).trim()
-    : '';
+  const piped = !process.stdin.isTTY ? (await readPiped(args.prompt ? 300 : Infinity)).trim() : '';
   if (args.prompt || piped || !process.stdout.isTTY) {
     if (!args.prompt && !piped) return void console.error('Nothing to do: pass a task, e.g. zer0 "add a README".');
     if (!model) {
@@ -159,6 +174,12 @@ async function main() {
   }
 
   // The app works with no model yet: it opens the connect / model dialog first.
+  if (!process.stdin.isTTY) {
+    console.error(red("zer0's interactive app needs keyboard input, which this runtime doesn't have."));
+    console.error('Install Node.js (https://nodejs.org) and run zer0 again. One-off tasks work without it: zer0 "explain this project"');
+    process.exitCode = 1;
+    return;
+  }
   const { startTui } = await import('./tui');
   await startTui({ providers, tools: createTools(args.cwd), cwd: args.cwd, version, model, autoApprove: args.yes, project: projectInstructions(args.cwd)?.file ?? null });
 }

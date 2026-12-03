@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { homedir, platform } from 'node:os';
 import { join } from 'node:path';
 import { llamaPackageDir, localModels } from './llama';
+import { zer0botExe } from './local-worker';
 
 /** Where requests for one provider go. */
 export interface Connection {
@@ -130,7 +131,7 @@ export function loadProviders(env: NodeJS.ProcessEnv = process.env, dir = config
   const bridge = readJson<{ baseUrl?: string; token?: string } | null>(join(zer0botDir, 'cli.json'), null);
   if (existsSync(join(zer0botDir, 'cli.json')) && bridge?.baseUrl && bridge.token) out.push({ id: 'zer0bot', name: 'zer0bot', baseUrl: trim(bridge.baseUrl), apiKey: bridge.token, source: 'zer0bot' });
   // Models downloaded in zer0bot, run by zer0 itself (needs zer0bot installed for the engine).
-  if (localModels(zer0botDir).length && llamaPackageDir(env)) out.push({ id: 'local', name: 'On this computer', baseUrl: '', apiKey: '', source: 'local', kind: 'gguf' });
+  if (localModels(zer0botDir).length && (llamaPackageDir(env) || zer0botExe(env))) out.push({ id: 'local', name: 'On this computer', baseUrl: '', apiKey: '', source: 'local', kind: 'gguf' });
   for (const p of PRESETS) if (p.local) out.push({ id: p.id, name: p.name, baseUrl: p.baseUrl, apiKey: '', source: 'local' });
   return out;
 }

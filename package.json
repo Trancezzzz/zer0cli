@@ -1,6 +1,6 @@
 {
   "name": "@zer0bot/cli",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "zer0: a coding agent in your terminal, using any model connected in zer0bot",
   "type": "module",
   "bin": {
