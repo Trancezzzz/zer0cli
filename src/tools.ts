@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -124,12 +124,60 @@ const runRg = (args: string[], cwd: string, signal: AbortSignal) =>
  * reliably than cmd), else PowerShell. ZER0_SHELL picks another bash.
  */
 let shellCache: { name: string; file: string; args: (cmd: string) => string[] } | undefined;
+/** Git Bash next to a git.exe on PATH (Git installed elsewhere, scoop…). Never WSL's System32\\bash.exe. */
+function gitBashFromPath(): string[] {
+  try {
+    const r = spawnSync('where', ['git'], { encoding: 'utf8', windowsHide: true, timeout: 3000 });
+    return r.stdout
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((g) => {
+        // …\Git\cmd\git.exe, …\Git\bin\git.exe or …\Git\mingw64\bin\git.exe → …\Git\bin\bash.exe
+        const root = g.replace(/\\(cmd|bin|mingw64\\bin|ucrt64\\bin|usr\\bin)\\git\.exe$/i, '');
+        return join(root, 'bin', 'bash.exe');
+      });
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Stops a command and everything it started (npm → node → vite…). Killing just the shell leaves the
+ * rest running, holding the output open, which is how a timed-out `npm run dev` used to hang zer0.
+ */
+export function killTree(child: ChildProcess) {
+  if (child.exitCode !== null || child.pid === undefined) return;
+  try {
+    if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 10_000 });
+    else process.kill(-child.pid, 'SIGTERM'); // the whole process group (started detached)
+  } catch {
+    child.kill();
+  }
+}
+
+const startShell = (command: string, cwd: string) => {
+  const sh = shell();
+  // No input: a command that would wait for a prompt (npm init, git commit without -m) fails at once
+  // instead of hanging. GIT_TERMINAL_PROMPT stops git asking for passwords.
+  return spawn(sh.file, sh.args(command), {
+    cwd,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', FORCE_COLOR: '0', NO_COLOR: '1' },
+    windowsHide: true,
+    detached: process.platform !== 'win32', // its own process group, so killTree reaches everything
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+};
+
 export function shell() {
   if (shellCache) return shellCache;
   if (process.platform !== 'win32') return (shellCache = { name: 'sh', file: '/bin/sh', args: (c: string) => ['-c', c] });
-  const bash = [process.env['ZER0_SHELL'], 'C:\\Program Files\\Git\\bin\\bash.exe', join(process.env['LOCALAPPDATA'] ?? '', 'Programs', 'Git', 'bin', 'bash.exe')].find(
-    (p): p is string => !!p && existsSync(p),
-  );
+  const bash = [
+    process.env['ZER0_SHELL'],
+    'C:\\Program Files\\Git\\bin\\bash.exe',
+    join(process.env['LOCALAPPDATA'] ?? '', 'Programs', 'Git', 'bin', 'bash.exe'),
+    'C:\\Program Files (x86)\\Git\\bin\\bash.exe',
+    ...gitBashFromPath(),
+  ].find((p): p is string => !!p && existsSync(p));
   return (shellCache = bash
     ? { name: 'bash (Git Bash on Windows)', file: bash, args: (c: string) => ['-c', c] }
     : { name: 'Windows PowerShell', file: 'powershell.exe', args: (c: string) => ['-NoProfile', '-NonInteractive', '-Command', c] });
@@ -137,11 +185,8 @@ export function shell() {
 
 /** Runs a command in `cwd` with the shell above; output is capped, and the command is killed on timeout or abort. */
 export function runShell(command: string, cwd: string, signal: AbortSignal, timeoutMs = 120_000): Promise<{ code: number | null; output: string; timedOut: boolean }> {
-  const sh = shell();
   return new Promise((done) => {
-    // No input: a command that would wait for a prompt (npm init, git commit without -m) fails at once
-    // instead of hanging until the timeout. GIT_TERMINAL_PROMPT stops git asking for passwords.
-    const child = spawn(sh.file, sh.args(command), { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, signal, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = startShell(command, cwd);
     let out = '';
     const add = (d: Buffer) => {
       if (out.length < MAX_OUTPUT * 2) out += d.toString();
@@ -149,15 +194,30 @@ export function runShell(command: string, cwd: string, signal: AbortSignal, time
     child.stdout.on('data', add);
     child.stderr.on('data', add);
     let timedOut = false;
-    const timer = setTimeout(() => ((timedOut = true), child.kill()), timeoutMs);
-    child.on('error', (err) => {
+    let finished = false;
+    const finish = (code: number | null, extra = '') => {
+      if (finished) return;
+      finished = true;
       clearTimeout(timer);
-      done({ code: null, output: `${out}${err.message}`, timedOut });
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      done({ code, output: out, timedOut });
-    });
+      clearTimeout(grace);
+      signal.removeEventListener('abort', stop);
+      done({ code, output: out + extra, timedOut });
+    };
+    const stop = () => {
+      killTree(child);
+      // Whatever still holds the output open (a grandchild that ignored the kill) can't hold zer0 too.
+      grace = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish(child.exitCode);
+      }, 3000);
+    };
+    let grace: NodeJS.Timeout | undefined;
+    const timer = setTimeout(() => ((timedOut = true), stop()), timeoutMs);
+    if (signal.aborted) stop();
+    else signal.addEventListener('abort', stop, { once: true });
+    child.on('error', (err) => finish(null, err.message));
+    child.on('close', (code) => finish(code));
   });
 }
 
@@ -174,8 +234,59 @@ export function errorLine(lines: string[]): string | undefined {
   return (hit ?? useful.at(-1))?.slice(0, 140);
 }
 
+/** Commands that keep running until stopped: dev servers, watchers. They run in the background. */
+export const LONG_RUNNING =
+  /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|serve|watch|preview)\b|\bnpx\s+(?:vite(?!\s+build)|serve|http-server|live-server)\b|^\s*vite(?:\s+(?:dev|serve|preview))?\s*$|\bnext\s+(?:dev|start)\b|\bnodemon\b|--watch\b|\bwebpack\s+serve\b|\bhttp-server\b|\bpython3?\s+-m\s+http\.server\b|\bflask\s+run\b|\buvicorn\b|\bmanage\.py\s+runserver\b|\bcargo\s+watch\b|\bdocker\s+compose\s+up\b(?!.*\s-d\b)/i;
+
+interface Background {
+  child: ChildProcess;
+  command: string;
+  out: string;
+  read: number;
+  code: number | null | undefined;
+}
+const background = new Map<number, Background>();
+let nextBackground = 1;
+process.on('exit', () => {
+  for (const b of background.values()) killTree(b.child);
+});
+
+/** A server prints its address (or says it's ready) once it's up. */
+const READY = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::\d+)?|\b(?:ready|listening|started|compiled|watching for)\b/i;
+
+/** Starts a command in the background; resolves once it looks up (or exits, or `waitMs` passes). */
+export function runBackground(command: string, cwd: string, waitMs = 15_000): Promise<{ id: number; output: string; exited: boolean; code: number | null }> {
+  const child = startShell(command, cwd);
+  const id = nextBackground++;
+  const b: Background = { child, command, out: '', read: 0, code: undefined };
+  background.set(id, b);
+  const add = (d: Buffer) => {
+    b.out = (b.out + d.toString()).slice(-50_000);
+  };
+  child.stdout.on('data', add);
+  child.stderr.on('data', add);
+  child.on('close', (code) => (b.code = code));
+  child.on('error', (err) => {
+    b.out += err.message;
+    b.code = null;
+  });
+  return new Promise((done) => {
+    const started = Date.now();
+    const tick = setInterval(() => {
+      if (b.code !== undefined || READY.test(b.out) || Date.now() - started > waitMs) {
+        clearInterval(tick);
+        // A ready line usually comes with a few more; give them a moment.
+        setTimeout(() => {
+          b.read = b.out.length;
+          done({ id, output: b.out, exited: b.code !== undefined, code: b.code ?? null });
+        }, b.code === undefined && READY.test(b.out) ? 500 : 0);
+      }
+    }, 150);
+  });
+}
+
 /** Tools that never change anything (Plan mode). */
-export const READ_ONLY = new Set(['read_file', 'list_files', 'search', 'todo_write', 'web_search', 'web_fetch', 'skill']);
+export const READ_ONLY = new Set(['read_file', 'list_files', 'search', 'todo_write', 'web_search', 'web_fetch', 'skill', 'bash_output']);
 
 export function createTools(root: string): Tool[] {
   const abs = (p: unknown) => resolve(root, String(p ?? '.'));
@@ -363,8 +474,16 @@ export function createTools(root: string): Tool[] {
       type: 'function',
       function: {
         name: 'run_command',
-        description: `Run a shell command with ${shell().name}. It already runs in the project folder, so use paths relative to it${shell().name.includes('bash') ? ' (and forward slashes, never C:\\ backslashes)' : ''}. Use it to build, test, run scripts, use git and install packages. Commands get no keyboard input: pass flags like -y or -m instead of expecting prompts, and don't start servers or watchers that never exit (they hit the timeout). Returns exit code and output.`,
-        parameters: { type: 'object', properties: { command: { type: 'string' }, timeout_seconds: { type: 'number', description: 'Default 120, max 1800' } }, required: ['command'] },
+        description: `Run a shell command with ${shell().name}. It already runs in the project folder, so use paths relative to it${shell().name.includes('bash') ? ' (and forward slashes, never C:\\ backslashes)' : ''}. Use it to build, test, run scripts, use git and install packages. Commands get no keyboard input: pass flags like -y or -m instead of expecting prompts. Dev servers and watchers (npm run dev, vite, next dev, --watch…) run in the background automatically: you get their first output and an id; read more with bash_output, stop them with kill_shell. Returns exit code and output.`,
+        parameters: {
+          type: 'object',
+          properties: {
+            command: { type: 'string' },
+            timeout_seconds: { type: 'number', description: 'Default 120, max 1800' },
+            run_in_background: { type: 'boolean', description: 'Keep it running in the background (servers, watchers): returns once it is up, with its id. Dev servers and watchers run in the background automatically.' },
+          },
+          required: ['command'],
+        },
       },
     },
     risk: () => 'change',
@@ -372,6 +491,17 @@ export function createTools(root: string): Tool[] {
     async run(a, signal) {
       const timeoutMs = Math.min(1800, Math.max(1, Number(a['timeout_seconds']) || 120)) * 1000;
       const command = shell().name.includes('bash') ? bashPaths(String(a['command'])) : String(a['command']);
+      if (a['run_in_background'] === true || (a['run_in_background'] !== false && LONG_RUNNING.test(command))) {
+        const b = await runBackground(command, root);
+        const out = b.output.trimEnd() || '(no output yet)';
+        if (b.exited)
+          return { content: clip(`It stopped right away (exit code ${b.code ?? 'killed'}):\n${out}`), isError: b.code !== 0, summary: `exit ${b.code ?? 'killed'}${errorLine(out.split(/\r?\n/)) ? ` · ${errorLine(out.split(/\r?\n/))}` : ''}` };
+        const url = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?\S*/i.exec(out)?.[0];
+        return {
+          content: clip(`Running in the background (id ${b.id}). It keeps running: don't start it again. Use bash_output with id ${b.id} to see new output, kill_shell to stop it.\nOutput so far:\n${out}`),
+          summary: `running in the background (id ${b.id})${url ? ` · ${url}` : ''}`,
+        };
+      }
       const r = await runShell(command, root, signal, timeoutMs);
       const note = r.timedOut ? `Timed out after ${timeoutMs / 1000}s.\n` : '';
       const lines = r.output.trimEnd().split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -415,5 +545,41 @@ export function createTools(root: string): Tool[] {
     },
   };
 
-  return [readFileTool, listFilesTool, searchTool, editFileTool, writeFileTool, runTool, todoTool, webSearchTool(), webFetchTool()];
+  const outputTool: Tool = {
+    spec: {
+      type: 'function',
+      function: {
+        name: 'bash_output',
+        description: 'New output from a command running in the background (started by run_command), and whether it is still running.',
+        parameters: { type: 'object', properties: { id: { type: 'number' } }, required: ['id'] },
+      },
+    },
+    risk: () => 'none',
+    describe: (a) => `${String(a['id'])}`,
+    async run(a) {
+      const b = background.get(Number(a['id']));
+      if (!b) return { content: `No background command ${String(a['id'])}. Running: ${[...background.entries()].filter(([, x]) => x.code === undefined).map(([i, x]) => `${i} (${x.command})`).join(', ') || 'none'}.`, isError: true };
+      const fresh = b.out.slice(b.read);
+      b.read = b.out.length;
+      const state = b.code === undefined ? 'still running' : `stopped (exit code ${b.code ?? 'killed'})`;
+      return { content: clip(`${b.command}: ${state}.\n${fresh.trimEnd() || '(no new output)'}`), summary: `${state}${fresh.trim() ? ` · ${fresh.trim().split(/\r?\n/).at(-1)!.slice(0, 80)}` : ''}` };
+    },
+  };
+  const stopTool: Tool = {
+    spec: {
+      type: 'function',
+      function: { name: 'kill_shell', description: 'Stop a command running in the background (and everything it started).', parameters: { type: 'object', properties: { id: { type: 'number' } }, required: ['id'] } },
+    },
+    risk: () => 'none', // stopping something zer0 started changes nothing else
+    describe: (a) => `${String(a['id'])}`,
+    async run(a) {
+      const b = background.get(Number(a['id']));
+      if (!b) return { content: `No background command ${String(a['id'])}.`, isError: true };
+      killTree(b.child);
+      background.delete(Number(a['id']));
+      return { content: `Stopped ${b.command}.`, summary: 'stopped' };
+    },
+  };
+
+  return [readFileTool, listFilesTool, searchTool, editFileTool, writeFileTool, runTool, outputTool, stopTool, todoTool, webSearchTool(), webFetchTool()];
 }
