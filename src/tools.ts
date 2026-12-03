@@ -161,6 +161,19 @@ export function runShell(command: string, cwd: string, signal: AbortSignal, time
   });
 }
 
+/**
+ * Git Bash reads backslashes as escapes, so `cd C:\Users\bob\app` goes nowhere: Windows drive paths in a
+ * command become forward-slash paths (C:/Users/bob/app), which bash and Windows programs both accept.
+ */
+export const bashPaths = (command: string) => command.replace(/\b([A-Za-z]):\\([^\s"'&|;<>()]*)/g, (_m, d: string, rest: string) => `${d}:/${rest.replace(/\\/g, '/')}`);
+
+/** The line of a failed command's output that says what went wrong (not npm's "a complete log…" footer). */
+export function errorLine(lines: string[]): string | undefined {
+  const useful = lines.filter((l) => !/complete log of this run|^npm (error|ERR!)\s*$|^at |^\s*\^+\s*$/i.test(l));
+  const hit = useful.find((l) => /\b(error|ENOENT|not found|no such file|cannot|can't|could not|failed|missing|denied|is not recognized|unknown)\b/i.test(l));
+  return (hit ?? useful.at(-1))?.slice(0, 140);
+}
+
 /** Tools that never change anything (Plan mode). */
 export const READ_ONLY = new Set(['read_file', 'list_files', 'search', 'todo_write', 'web_search', 'web_fetch', 'skill']);
 
@@ -358,13 +371,15 @@ export function createTools(root: string): Tool[] {
     describe: (a) => `run: ${String(a['command'])}`,
     async run(a, signal) {
       const timeoutMs = Math.min(1800, Math.max(1, Number(a['timeout_seconds']) || 120)) * 1000;
-      const r = await runShell(String(a['command']), root, signal, timeoutMs);
+      const command = shell().name.includes('bash') ? bashPaths(String(a['command'])) : String(a['command']);
+      const r = await runShell(command, root, signal, timeoutMs);
       const note = r.timedOut ? `Timed out after ${timeoutMs / 1000}s.\n` : '';
-      const last = r.output.trimEnd().split(/\r?\n/).filter(Boolean).at(-1)?.slice(0, 120);
+      const lines = r.output.trimEnd().split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      const last = lines.at(-1)?.slice(0, 120);
       return {
         content: clip(`${note}exit code ${r.code ?? 'killed'}\n${r.output.trimEnd() || '(no output)'}`),
         isError: r.code !== 0,
-        summary: r.code === 0 ? (last ?? 'Done') : `exit ${r.code ?? 'killed'}${last ? ` · ${last}` : ''}`,
+        summary: r.code === 0 ? (last ?? 'Done') : `exit ${r.code ?? 'killed'}${r.timedOut ? ' (timed out)' : ''}${errorLine(lines) ? ` · ${errorLine(lines)}` : ''}`,
       };
     },
   };

@@ -252,7 +252,7 @@ export function App(opts: TuiOptions) {
     let thinkingSince = 0; // reasoning models: shown afterwards as "Thought for Ns"
     const doneThinking = () => {
       if (!thinkingSince) return;
-      saved.entries.push({ kind: 'thought', ms: Date.now() - thinkingSince });
+      if (Date.now() - thinkingSince >= 2000) saved.entries.push({ kind: 'thought', ms: Date.now() - thinkingSince }); // short ones are noise
       thinkingSince = 0;
     };
     const session = agentSession();
@@ -286,7 +286,7 @@ export function App(opts: TuiOptions) {
             turn.changes.push(r.changed);
           }
           if (r.todos) saved.entries.push({ kind: 'todos', items: r.todos }); // the checklist itself is the step
-          else saved.entries.push({ kind: 'tool', name: runningName, description: running, ok: !r.isError, summary: r.isError ? r.content.split('\n')[0]!.slice(0, 160) : (r.summary ?? ''), diff: r.diff, ms: Date.now() - stepStart });
+          else saved.entries.push({ kind: 'tool', name: runningName, description: running, ok: !r.isError, summary: r.summary ?? (r.isError ? r.content.split('\n')[0]!.slice(0, 160) : ''), diff: r.diff, ms: Date.now() - stepStart });
           setBusy({ since: Date.now(), label: 'Thinking' });
           refresh();
         },

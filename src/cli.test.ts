@@ -8,7 +8,7 @@ import { runTurn, type AgentIO, type Session } from './agent';
 import { chat, explainHttp, sseEvents, unreachable } from './api';
 import { loadKeys, loadProviders, route, saveKey } from './config';
 import { localModels, toHistory } from './llama';
-import { createTools, globToRegex } from './tools';
+import { bashPaths, createTools, errorLine, globToRegex } from './tools';
 
 const project = () => mkdtempSync(join(tmpdir(), 'zer0-cli-'));
 const signal = () => new AbortController().signal;
@@ -214,6 +214,22 @@ describe('tool upgrades', () => {
     const r = await tool(project(), 'todo_write').run({ todos: [{ content: 'Read', status: 'done' }, { content: 'Fix', status: 'in_progress' }, { content: '', status: 'pending' }] }, signal());
     expect(r.todos).toEqual([{ content: 'Read', status: 'done' }, { content: 'Fix', status: 'in_progress' }]);
     expect(r.summary).toBe('1/2 done');
+  });
+
+  it('makes Windows paths work in Git Bash, and shows what actually went wrong when a command fails', async () => {
+    expect(bashPaths('cd C:\\Users\\bob\\Zer0fowl && npm run build')).toBe('cd C:/Users/bob/Zer0fowl && npm run build');
+    expect(bashPaths('cat "D:\\a b\\x.txt" | grep y')).toBe('cat "D:/a b\\x.txt" | grep y'); // stops at the quote's space; fine for bash
+    expect(bashPaths('echo "\\n" && ls src')).toBe('echo "\\n" && ls src'); // no drive letter: untouched
+    expect(errorLine(['> app@1.0.0 build', 'npm error code ENOENT', 'npm error enoent Could not read package.json', 'npm error A complete log of this run can be found in: C:\\x.log'])).toBe('npm error code ENOENT');
+    expect(errorLine(['compiling…', 'src/a.ts(3,1): error TS2304: Cannot find name x'])).toBe('src/a.ts(3,1): error TS2304: Cannot find name x');
+    expect(errorLine(['just', 'output'])).toBe('output');
+
+    const root = project();
+    const run = tool(root, 'run_command');
+    const ok = await run.run({ command: `cd ${root} && node -e "console.log(require('fs').existsSync('package.json') ? 'has package.json' : 'no package.json')"` }, signal());
+    expect(ok.isError).toBe(false); // the cd to a C:\ path worked (Git Bash on Windows, sh elsewhere)
+    const bad = await run.run({ command: 'node -e "console.error(\'Error: Cannot find module x\'); process.exit(1)"' }, signal());
+    expect(bad).toMatchObject({ isError: true, summary: 'exit 1 · Error: Cannot find module x' });
   });
 
   it('runs commands with a real shell, keeping CRLF files intact when rewriting', async () => {

@@ -26,6 +26,8 @@ export function systemPrompt(root: string, now = new Date()): string {
     'How to work:',
     '- Use tools only when the request is about this project\'s files or needs a command. Answer greetings and general questions directly, without tools. Never claim you changed something unless a tool result says so.',
     '- Look before you change: list or search files, then read the relevant ones. Never guess file contents.',
+    '- Before running a project\'s build, test or start command, check it exists (list_files, read package.json or the build file) and use the command it defines. run_command already starts in the project folder: never cd into it.',
+    '- When a command fails, read its output and fix the cause before running anything again. Never rerun the same failing command unchanged; if the folder has no project in it, say so instead of guessing.',
     '- Make the smallest correct change that fully solves the task. Match the code style already there.',
     '- Use edit_file for changes to existing files (exact old_string from a fresh read); write_file only for new files or full rewrites.',
     '- Verify: run the build, tests or the program with run_command after changing code, and fix what fails.',
