@@ -54,10 +54,14 @@ zer0 -m anthropic/claude-sonnet-5-5 "review src/"
 |---|---|
 | `enter` | send (while zer0 works: queue it) |
 | `shift/alt+enter`, `ctrl+j` | new line |
+| `shift+tab` | cycle modes: normal · **accept edits** (file changes in the project don't ask) · **plan** (read-only) |
 | `tab` | **Build** (edits and runs) / **Plan** (read-only, proposes a plan first) |
 | `@path`, `!command` | attach a file or image (png/jpg/gif/webp) · run a shell command |
 | `# note` | remember it for this project (added to ZER0.md) |
 | `ctrl+p` | command palette |
+| `ctrl+o` | the full output of the latest command |
+| `ctrl+r` | search what you typed before |
+| `esc esc` | rewind to before an earlier prompt |
 | `ctrl+x` then `m` / `c` / `l` / `n` / `u` / `a` | models · connect · sessions · new · undo · auto-approve |
 | `ctrl+←/→`, `home/end`, `ctrl+w/u/k` | move and delete by word / line |
 | `esc` | interrupt · close · clear |
@@ -164,6 +168,24 @@ server configured but off):
 Their tools show up as `mcp__server__tool` and ask before running, like other tools (permission rules
 apply). The `task` tool lets zer0 hand a self-contained job to a sub-agent with a fresh context; only
 its final answer comes back.
+
+## Custom agents
+
+Like Claude Code's sub-agents: a `<name>.md` in `.zer0/agents/` (the project) or `agents/` in the
+settings folder, or `.claude/agents/` (existing Claude Code agents work as they are). zer0 hands a job
+to one with its task tool; `/agents` lists them.
+
+```markdown
+---
+name: docs-writer
+description: Writes and updates documentation for a module
+tools: Read, Write, Edit        # optional; default: read-only tools (Claude Code names work)
+model: inherit                  # or a zer0 model id
+---
+Write clear, short docs with an example for every public function.
+```
+
+An agent that may change files or run commands asks you first, like zer0 itself.
 
 ## Skills and plugins
 

@@ -21,8 +21,22 @@ describe('tools', () => {
     const edit = tool(root, 'edit_file');
     expect((await edit.run({ path: 'a.ts', old_string: '= 1', new_string: '= 2' }, signal())).content).toMatch(/appears 2 times/);
     expect((await edit.run({ path: 'a.ts', old_string: 'const z', new_string: '' }, signal())).content).toMatch(/not found/);
-    expect((await edit.run({ path: 'a.ts', old_string: 'const y = 1;', new_string: 'const y = $1;' }, signal())).summary).toBe('1 line added, 1 removed');
+    const done = await edit.run({ path: 'a.ts', old_string: 'const y = 1;', new_string: 'const y = $1;' }, signal());
+    expect(done.summary).toBe('Updated a.ts with 1 addition and 1 removal');
+    expect(done.diff).toEqual([' 1\tconst x = 1;', '-2\tconst y = 1;', '+2\tconst y = $1;', ' 3\t']); // only the changed line, numbered, with context
     expect(readFileSync(join(root, 'a.ts'), 'utf8')).toBe('const x = 1;\nconst y = $1;\n'); // "$1" kept literally
+  });
+
+  it('multi_edit makes several changes in one step, or none if any fails', async () => {
+    const root = project();
+    writeFileSync(join(root, 'b.ts'), 'let a = 1;\nlet b = 2;\nlet c = 3;\n');
+    const multi = tool(root, 'multi_edit');
+    const bad = await multi.run({ path: 'b.ts', edits: [{ old_string: 'let a', new_string: 'const a' }, { old_string: 'let zz', new_string: 'x' }] }, signal());
+    expect(bad).toMatchObject({ isError: true, content: expect.stringContaining('Edit 2: old_string was not found') });
+    expect(readFileSync(join(root, 'b.ts'), 'utf8')).toBe('let a = 1;\nlet b = 2;\nlet c = 3;\n'); // untouched
+    const ok = await multi.run({ path: 'b.ts', edits: [{ old_string: 'let a', new_string: 'const a' }, { old_string: 'let c = 3;', new_string: 'const c = 3;\nconst d = 4;' }] }, signal());
+    expect(ok.summary).toBe('Updated b.ts with 4 additions and 3 removals');
+    expect(readFileSync(join(root, 'b.ts'), 'utf8')).toBe('const a = 1;\nlet b = 2;\nconst c = 3;\nconst d = 4;\n');
   });
 
   it('reads freely inside the project, asks for anything outside it or any change', () => {

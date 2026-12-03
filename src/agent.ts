@@ -1,14 +1,22 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { platform, release } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { chat, type Message, type Part } from './api';
 import { contextBudget, fitContext } from './context';
 import { runLocal } from './local-worker';
 import { ruleFor, type Rules } from './permissions';
 import { runHooks, type Hooks } from './hooks';
 import { verifyChanges } from './verify';
+import type { SubAgent } from './extensions';
 import { route, type Provider } from './config';
 import { READ_ONLY, shell, type Tool, type ToolResult } from './tools';
+
+const EDIT_TOOLS = new Set(['edit_file', 'multi_edit', 'write_file']);
+/** A path (relative to the project, or absolute) that stays inside the project folder. */
+const isInside = (root: string, p: string) => {
+  const r = relative(root, resolve(root, p));
+  return !!p && !r.startsWith('..') && !isAbsolute(r);
+};
 
 /** The project's own instructions, like Claude Code's CLAUDE.md or Codex's AGENTS.md. */
 export function projectInstructions(root: string): { file: string; text: string } | null {
@@ -103,11 +111,15 @@ export interface Session {
   /** Tools the user chose "always" for, this session. */
   trusted: Set<string>;
   autoApprove: boolean;
+  /** Accept-edits mode (shift+tab, like Claude Code): file edits inside the project don't ask; commands still do. */
+  acceptEdits?: boolean;
   usage: { input: number; output: number };
   /** Permission rules (.zer0/settings.json): always allow / never allow specific calls. */
   rules?: Rules;
   /** Your hooks (settings.json), run in `cwd`. */
   hooks?: Hooks & { cwd: string };
+  /** Custom sub-agents (.zer0/agents, .claude/agents…) the task tool can hand work to. */
+  agents?: SubAgent[];
   /** The project folder: files the model changes there are checked before it may finish (ZER0_NO_VERIFY=1 turns it off). */
   cwd?: string;
 }
@@ -151,12 +163,12 @@ async function turn(providers: Provider[], session: Session, baseTools: Tool[], 
       // Before "done" counts: check what this turn changed (small models often finish without building).
       if (session.cwd && changed.size && checks < 2 && !process.env['ZER0_NO_VERIFY'] && !signal.aborted) {
         checks++;
-        io.toolStart('verify', 'check the changed files');
+        io.status?.('Checking the changes');
         const v = await verifyChanges(session.cwd, [...changed], signal);
-        io.toolEnd('verify', v.problems
-          ? { content: v.report, isError: true, summary: `${v.problems} problem${v.problems === 1 ? '' : 's'} found · fixing` }
-          : { content: 'No problems.', summary: v.typechecked ? 'no problems (types checked)' : 'no problems' });
+        // Shown only when something's wrong: a passing check after the answer would just be noise.
         if (v.problems) {
+          io.toolStart('verify', 'check the changed files');
+          io.toolEnd('verify', { content: v.report, isError: true, summary: `${v.problems} problem${v.problems === 1 ? '' : 's'} found · fixing` });
           session.messages.push({ role: 'user', content: `zer0 checked the files you changed and found problems. Fix every one (read the file first), then answer. Don't say it's done until they're fixed.\n${v.report}` });
           continue;
         }
@@ -194,7 +206,8 @@ async function turn(providers: Provider[], session: Session, baseTools: Tool[], 
           session.messages.push({ role: 'tool', tool_call_id: call.id, content: result.content });
           continue;
         }
-        const needsAsk = rule !== 'allow' && tool.risk(args) === 'change' && !session.autoApprove && !session.trusted.has(name);
+        const editInProject = session.acceptEdits && EDIT_TOOLS.has(name) && !!session.cwd && isInside(session.cwd, String(args['path'] ?? ''));
+        const needsAsk = rule !== 'allow' && tool.risk(args) === 'change' && !session.autoApprove && !editInProject && !session.trusted.has(name);
         const decision: Approval = needsAsk ? await io.approve(name, description, args) : 'yes';
         if (decision === 'always') session.trusted.add(name);
         if (decision === 'no') result = { content: 'The user declined this action. Ask what they want instead, or try another approach.', isError: true };
@@ -206,7 +219,7 @@ async function turn(providers: Provider[], session: Session, baseTools: Tool[], 
             if (result.changed && !result.isError) changed.add(result.changed.path);
             // afterEdit hooks (formatters, linters): failures go back to the model to fix.
             const h = session.hooks;
-            if (h?.afterEdit.length && !result.isError && (name === 'edit_file' || name === 'write_file') && typeof args['path'] === 'string') {
+            if (h?.afterEdit.length && !result.isError && (name === 'edit_file' || name === 'multi_edit' || name === 'write_file') && typeof args['path'] === 'string') {
               const failed = await runHooks(h.afterEdit, h.cwd, signal, args['path']);
               if (failed) result = { ...result, content: `${result.content}\n\n${failed}` };
             }
@@ -248,51 +261,79 @@ export async function compact(providers: Provider[], session: Session, signal: A
  * Sub-agents: `task` hands a self-contained research job to a helper with a fresh context and
  * read-only tools. Only its report comes back, so a broad search doesn't fill the main context.
  */
+/** Claude Code's tool names, so agent files written for it work here too. */
+const CLAUDE_TOOLS: Record<string, string> = {
+  read: 'read_file', write: 'write_file', edit: 'edit_file', multiedit: 'multi_edit', bash: 'run_command', grep: 'search', glob: 'list_files', ls: 'list_files',
+  webfetch: 'web_fetch', websearch: 'web_search', todowrite: 'todo_write', killshell: 'kill_shell',
+};
+
 export function taskTool(providers: Provider[], parent: Session, tools: Tool[], io: AgentIO): Tool {
   const readOnly = tools.filter((t) => READ_ONLY.has(t.spec.function.name) && t.spec.function.name !== 'todo_write');
+  const agents = parent.agents ?? [];
+  const toolsFor = (names: string[] | null) =>
+    names ? tools.filter((t) => names.some((n) => (CLAUDE_TOOLS[n.toLowerCase()] ?? n) === t.spec.function.name)) : readOnly;
   return {
     spec: {
       type: 'function',
       function: {
         name: 'task',
-        description:
-          'Hand a self-contained research job to a helper with its own fresh context and read-only tools (read, list, search, fetch), e.g. "find everywhere auth tokens are validated and explain the flow". Returns its report. Use it for broad searches that would fill your context; do edits yourself.',
+        description: [
+          'Hand a self-contained job to a helper with its own fresh context, e.g. "find everywhere auth tokens are validated and explain the flow". Returns its report. Use it for broad searches that would fill your context.',
+          'Helpers (subagent_type):',
+          '- general: research with read-only tools (read, list, search, web); do edits yourself',
+          ...agents.map((a) => `- ${a.name}: ${a.description}`),
+        ].join('\n'),
         parameters: {
           type: 'object',
-          properties: { description: { type: 'string', description: 'A few words, shown to the user' }, prompt: { type: 'string', description: 'The full job: what to find out and what to report' } },
+          properties: {
+            description: { type: 'string', description: 'A few words, shown to the user' },
+            prompt: { type: 'string', description: 'The full job: what to do and what to report' },
+            subagent_type: { type: 'string', enum: ['general', ...agents.map((a) => a.name)], description: 'Which helper (default general)' },
+          },
           required: ['description', 'prompt'],
         },
       },
     },
-    risk: () => 'none', // read-only tools only
-    describe: (a) => `task: ${String(a['description'] ?? 'research')}`,
+    risk: () => 'none', // the helper's own steps ask when they need to
+    describe: (a) => `task: ${String(a['description'] ?? 'research')}${a['subagent_type'] && a['subagent_type'] !== 'general' ? ` (${String(a['subagent_type'])})` : ''}`,
     async run(a, signal) {
+      const agent = agents.find((x) => x.name === a['subagent_type']);
+      if (a['subagent_type'] && a['subagent_type'] !== 'general' && !agent)
+        return { content: `No helper called "${String(a['subagent_type'])}". Available: general${agents.map((x) => `, ${x.name}`).join('')}.`, isError: true };
       const system = parent.messages[0]?.role === 'system' ? parent.messages[0].content : '';
+      const helperTools = toolsFor(agent?.tools ?? null);
+      const canChange = helperTools.some((t) => !READ_ONLY.has(t.spec.function.name));
       const helper: Session = {
         messages: [
           {
             role: 'system',
-            content: `${system}\n\nYou are now a research helper for zer0. Investigate using your read-only tools, then reply with a concise report: findings with file paths and line numbers, and anything uncertain. Do not ask questions; you can't change files.`,
+            content: agent
+              ? `${system}\n\nYou are now the "${agent.name}" helper for zer0. ${agent.prompt}\n\nWhen done, reply with a concise report of what you found or changed (file paths and line numbers). Do not ask questions.`
+              : `${system}\n\nYou are now a research helper for zer0. Investigate using your read-only tools, then reply with a concise report: findings with file paths and line numbers, and anything uncertain. Do not ask questions; you can't change files.`,
           },
         ],
-        model: parent.model,
-        trusted: new Set(),
-        autoApprove: false,
+        model: agent?.model && route(providers, agent.model) ? agent.model : parent.model,
+        trusted: parent.trusted,
+        autoApprove: parent.autoApprove,
+        acceptEdits: parent.acceptEdits,
         usage: parent.usage, // counted in the session's totals
         rules: parent.rules,
+        cwd: parent.cwd,
+        hooks: parent.hooks,
       };
       let report = '';
       let steps = 0;
       await runTurn(
         providers,
         helper,
-        readOnly,
+        helperTools,
         String(a['prompt'] ?? ''),
         {
           text: (t) => (report += t),
-          toolStart: (_n, d) => io.status?.(`task: ${d} (${++steps})`),
+          toolStart: (_n, d) => io.status?.(`${agent?.name ?? 'task'}: ${d} (${++steps})`),
           toolEnd: () => {},
-          approve: async () => 'no', // read-only tools never ask; anything else is refused
+          // A helper that may change things asks you the usual way; a read-only one never needs to.
+          approve: canChange ? io.approve : async () => 'no',
         },
         signal,
         25,

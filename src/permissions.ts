@@ -28,7 +28,7 @@ export function loadRules(cwd: string, dir = configDir()): Rules {
 }
 
 /** The argument a rule's pattern is matched against. */
-const MAIN_ARG: Record<string, string> = { read_file: 'path', write_file: 'path', edit_file: 'path', list_files: 'path', search: 'pattern', run_command: 'command', web_fetch: 'url', web_search: 'query' };
+const MAIN_ARG: Record<string, string> = { read_file: 'path', write_file: 'path', edit_file: 'path', multi_edit: 'path', list_files: 'path', search: 'pattern', run_command: 'command', web_fetch: 'url', web_search: 'query' };
 
 /** Pattern with * as "anything" (also across / and spaces); ** works too. */
 const toRegex = (pattern: string) => new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\?]/g, '\\$&').replace(/\*+/g, '.*')}$`, 'i');
@@ -64,7 +64,7 @@ export function suggestRule(tool: string, args: Record<string, unknown>): string
     const m = /^https?:\/\/([^/?#]+)/i.exec(String(args['url'] ?? ''));
     return m ? `web_fetch(https://${m[1]!.toLowerCase()}/*)` : tool; // that site, like Claude Code's per-domain rules
   }
-  if (tool === 'edit_file' || tool === 'write_file') {
+  if (tool === 'edit_file' || tool === 'multi_edit' || tool === 'write_file') {
     const path = String(args['path'] ?? '').replace(/\\/g, '/');
     const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
     return dir && !dir.startsWith('..') ? `${tool}(${dir}/**)` : `${tool}(${path || '*'})`;

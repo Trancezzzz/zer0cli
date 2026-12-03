@@ -1,5 +1,15 @@
 # What's new in zer0
 
+## 0.22.0
+Closer to Claude Code and opencode:
+- **Edits read like Claude Code's**: "Updated src/app.ts with 2 additions and 1 removal", and the diff shows only the lines that really changed, with line numbers and a line of context.
+- **Command output under each step**: `Bash(npm test)` shows the first lines of what it printed (red when it failed), then `… +N lines (ctrl+o to expand)`. **Ctrl+O** opens the full output of the latest command.
+- **Shift+Tab cycles modes**: normal → **accept edits** (file changes inside the project run without asking; commands still ask) → **plan** (read-only).
+- **Custom agents**: put `<name>.md` files in `.zer0/agents/` or `.claude/agents/` (Claude Code agents work as they are) with a description, optional tools and model; zer0 hands jobs to them. `/agents` lists them. Agents that can change things ask first.
+- **MultiEdit**: several changes to one file in one step (all or none), which saves time on local models.
+- **A livelier working line**: `✻ Pondering… (12s · ↓ 1.2k tokens · esc to interrupt)`.
+- The automatic check of changed files only shows when it finds something to fix.
+
 ## 0.21.2
 - Removed the `BashOutput` step: a background server's first output (with its address) is shown when it starts, the model checks it by requesting that address, and `kill_shell` stops it.
 

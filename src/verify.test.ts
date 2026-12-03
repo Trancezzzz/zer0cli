@@ -92,7 +92,7 @@ describe('checking changed files', () => {
     let text = '';
     await runTurn(providers, session, createTools(root), 'make main.ts', { text: (t) => (text += t), toolStart: () => {}, toolEnd: (n, r) => steps.push(`${n}: ${r.summary}`), approve: async () => 'yes' }, signal());
     server.close();
-    expect(steps.filter((s) => s.startsWith('verify'))).toEqual(['verify: 1 problem found · fixing', 'verify: no problems (types checked)']);
+    expect(steps.filter((s) => s.startsWith('verify'))).toEqual(['verify: 1 problem found · fixing']); // a passing check stays quiet
     expect(requests[2]!.messages.at(-1)!.content).toContain(`src/main.ts:1: imports "./helper", which doesn't exist`);
     expect(text).toContain('Fixed: added src/helper.ts.');
   }, 60_000);

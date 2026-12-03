@@ -135,3 +135,51 @@ export const pluginCommandDirs = (plugins: Plugin[]) => plugins.filter((p) => p.
 
 /** MCP config files from enabled plugins, with the plugin's name as the source label. */
 export const pluginMcpFiles = (plugins: Plugin[]) => plugins.filter((p) => p.enabled).map((p) => ({ file: join(p.path, '.mcp.json'), source: `plugin ${p.name}` }));
+
+// --- Sub-agents ----------------------------------------------------------------------------------
+
+/**
+ * Custom sub-agents, like Claude Code's: `<name>.md` in `.zer0/agents` or `.claude/agents` (the
+ * project), `agents` in zer0's settings folder, or an enabled plugin. Front matter: `name`,
+ * `description` (when to use it), optional `tools` (comma-separated; default: read-only tools) and
+ * `model` (a zer0 model id, or "inherit"). The body is the agent's instructions.
+ */
+export interface SubAgent {
+  name: string;
+  description: string;
+  tools: string[] | null;
+  model: string | null;
+  prompt: string;
+  source: string;
+}
+
+export function loadAgents(cwd: string, dir = configDir(), plugins = loadPlugins(dir)): SubAgent[] {
+  const places: [string, string][] = [
+    [join(cwd, '.zer0', 'agents'), 'project'],
+    [join(cwd, '.claude', 'agents'), 'project'],
+    [join(dir, 'agents'), 'yours'],
+    ...plugins.filter((p) => p.enabled).map((p): [string, string] => [join(p.path, 'agents'), `plugin ${p.name}`]),
+  ];
+  const seen = new Map<string, SubAgent>();
+  for (const [root, source] of places) {
+    let files: string[];
+    try {
+      files = readdirSync(root).filter((f) => f.endsWith('.md')).sort();
+    } catch {
+      continue;
+    }
+    for (const f of files) {
+      try {
+        const { meta, body } = frontMatter(readFileSync(join(root, f), 'utf8'));
+        const name = (meta['name'] || f.replace(/\.md$/, '')).toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
+        if (seen.has(name) || name === 'general' || !body) continue;
+        const tools = meta['tools'] ? meta['tools'].split(/[\s,]+/).filter(Boolean) : null;
+        const model = meta['model'] && meta['model'] !== 'inherit' ? meta['model'] : null;
+        seen.set(name, { name, description: meta['description'] || body.split('\n')[0]!.slice(0, 120), tools, model, prompt: body, source });
+      } catch {
+        /* unreadable: skip */
+      }
+    }
+  }
+  return [...seen.values()];
+}

@@ -18,10 +18,13 @@ import { updateNotice } from './update';
 import { contextBudget } from './context';
 import { withAttachments } from './attach';
 import { createMcp, saveMcpServer, type Mcp, type McpStatus } from './mcp';
-import { loadPlugins, loadSkills, pluginCommandDirs, skillTool } from './extensions';
+import { loadAgents, loadPlugins, loadSkills, pluginCommandDirs, skillTool } from './extensions';
 import { configDir, setDisabled } from './config';
 
 const SPINNER = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢'];
+/** What zer0 says it's doing while it thinks: one per turn, for a little personality (like Claude Code). */
+const VERBS = ['Thinking', 'Pondering', 'Tinkering', 'Brewing', 'Crunching', 'Noodling', 'Conjuring', 'Wrangling', 'Puzzling', 'Forging', 'Untangling', 'Cooking', 'Scheming', 'Mulling'];
+const tokensText = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 const PLAN_NOTE =
   '\n\n(Plan mode: investigate with the read-only tools, then reply with a short, concrete step-by-step plan: files to change and how, and how to verify. Do not change anything yet.)';
 
@@ -102,8 +105,9 @@ export function App(opts: TuiOptions) {
   const refresh = () => bump((n) => n + 1);
   const trusted = useRef(new Set<string>());
   const [autoApprove, setAutoApprove] = useState(opts.autoApprove);
+  const [acceptEdits, setAcceptEdits] = useState(false);
   // Rules are re-read each turn, so edits to .zer0/settings.json apply at once.
-  const agentSession = (): Session => ({ messages: saved.messages, model: saved.model, trusted: trusted.current, autoApprove, usage: saved.usage, rules: loadRules(cwd), hooks: { ...loadHooks(), cwd }, cwd });
+  const agentSession = (): Session => ({ messages: saved.messages, model: saved.model, trusted: trusted.current, autoApprove, acceptEdits, usage: saved.usage, rules: loadRules(cwd), hooks: { ...loadHooks(), cwd }, cwd, agents: loadAgents(cwd, undefined, plugins) });
   const add = (e: Entry) => {
     saved.entries.push(e);
     refresh();
@@ -139,6 +143,9 @@ export function App(opts: TuiOptions) {
   const [leader, setLeader] = useState(false);
   const lastCtrlC = useRef(0);
   const lastEsc = useRef(0);
+  // This turn: characters received (≈ tokens × 4) and its verb.
+  const turnChars = useRef(0);
+  const verb = useRef('Thinking');
   const [flash, setFlash] = useState<string | null>(null);
   // Quitting: the prompt and status bar are cleared first, then zer0 exits (only the conversation stays).
   const [quitting, setQuitting] = useState(false);
@@ -241,6 +248,8 @@ export function App(opts: TuiOptions) {
     setScroll(0);
     const turn = { messages: saved.messages.length, prompt: text, changes: [] as { path: string; before: string | null }[] };
     const started = Date.now();
+    turnChars.current = 0;
+    verb.current = VERBS[Math.floor(Math.random() * VERBS.length)]!;
     turns.current.push(turn);
     if (turns.current.length > MAX_TURNS) turns.current.splice(0, turns.current.length - MAX_TURNS);
     const ctrl = new AbortController();
@@ -263,10 +272,12 @@ export function App(opts: TuiOptions) {
       await runTurn(providers, session, allowed, message, {
         text: (t) => {
           doneThinking();
+          turnChars.current += t.length;
           liveRef.current += t;
           showLive();
         },
-        reasoning: () => {
+        reasoning: (t) => {
+          turnChars.current += t.length;
           if (!thinkingSince) thinkingSince = Date.now();
         },
         status: (s) => setBusy({ since: Date.now(), label: `${s}…` }),
@@ -286,7 +297,7 @@ export function App(opts: TuiOptions) {
             turn.changes.push(r.changed);
           }
           if (r.todos) saved.entries.push({ kind: 'todos', items: r.todos }); // the checklist itself is the step
-          else saved.entries.push({ kind: 'tool', name: runningName, description: running, ok: !r.isError, summary: r.summary ?? (r.isError ? r.content.split('\n')[0]!.slice(0, 160) : ''), diff: r.diff, ms: Date.now() - stepStart });
+          else saved.entries.push({ kind: 'tool', name: runningName, description: running, ok: !r.isError, summary: r.summary ?? (r.isError ? r.content.split('\n')[0]!.slice(0, 160) : ''), diff: r.diff, ms: Date.now() - stepStart, ...(r.output !== undefined && { output: r.output }) });
           setBusy({ since: Date.now(), label: 'Thinking' });
           refresh();
         },
@@ -605,6 +616,7 @@ export function App(opts: TuiOptions) {
         ['shift/alt+enter, ctrl+j', 'new line (or end the line with \\ and press enter)'],
         ['ctrl+←/→, home/end', 'move by word / to line start or end'],
         ['ctrl+w, ctrl+u, ctrl+k', 'delete word / to line start / to line end'],
+        ['shift+tab', 'cycle modes: normal · accept edits · plan'],
         ['tab', 'switch Build / Plan (or accept a suggestion)'],
         ['@file', 'attach a file or image'],
         ['!command', 'run a shell command yourself'],
@@ -614,6 +626,7 @@ export function App(opts: TuiOptions) {
         ['esc', 'interrupt zer0 · close · clear the prompt'],
         ['ctrl+p', 'command palette'],
         ['ctrl+r', 'search what you typed before'],
+        ['ctrl+o', 'the full output of the latest command'],
         ['ctrl+x then m / c / l / n / u / r / a', 'models · connect · sessions · new · undo · rewind turn · auto-approve'],
         ['ctrl+c', 'stop · clear the prompt · twice to quit'],
         ['esc esc', 'rewind to before an earlier prompt'],
@@ -732,6 +745,21 @@ export function App(opts: TuiOptions) {
     },
     { name: '/mcp', hint: 'MCP servers: enable, disable, reconnect, add', run: () => openMcp() },
     { name: '/skills', hint: 'skills the model can load: switch on or off', run: () => openSkills() },
+    {
+      name: '/agents',
+      hint: 'helpers zer0 can hand work to (.zer0/agents, .claude/agents)',
+      run: () => {
+        const list = loadAgents(cwd, undefined, plugins);
+        openDialog({
+          title: 'Agents',
+          note: `zer0 hands a job to one of these with its task tool. Add your own: a <name>.md in .zer0/agents (this project) or ${join(configDir(), 'agents')} with name, description and optionally tools and model in its front matter; the text is its instructions. Claude Code agents work too.`,
+          items: [
+            { label: 'general', hint: 'research with read-only tools (built in)', group: 'Built in', run: () => {} },
+            ...list.map((x): DialogItem => ({ label: x.name, hint: `${x.description}`.slice(0, 60), group: x.source === 'project' ? 'This project' : x.source === 'yours' ? 'Yours' : x.source.replace(/^plugin /, 'Plugin: '), run: () => {} })),
+          ],
+        });
+      },
+    },
     { name: '/plugins', hint: 'plugins (commands, skills, MCP servers): switch on or off', run: () => openPlugins() },
     { name: '/help', hint: 'keys and commands', run: openHelp },
     {
@@ -742,6 +770,18 @@ export function App(opts: TuiOptions) {
   ];
   // Your own commands (.zer0/commands/*.md, plugins…); built-in names win.
   const custom = useMemo(() => loadCommands(cwd, undefined, pluginCommandDirs(plugins)).filter((c) => !COMMANDS.some((b) => b.name === c.name)), [cwd, plugins]); // eslint-disable-line react-hooks/exhaustive-deps -- COMMANDS names are fixed
+
+  /** Ctrl+O: the whole output of the latest command (the transcript shows its first lines). */
+  function openOutput() {
+    const last = [...saved.entries].reverse().find((e): e is Extract<Entry, { kind: 'tool' }> => e.kind === 'tool' && e.output !== undefined);
+    if (!last) return say('No command output yet');
+    const lines = last.output!.split(/\r?\n/);
+    openDialog({
+      title: `Output · ${last.description.replace(/^run:\s*/, '$ ')}`.slice(0, 80),
+      note: `${lines.length} lines${last.ok ? '' : ' · failed'}. Type to filter.`,
+      items: lines.map((l, i): DialogItem => ({ label: l || ' ', hint: String(i + 1), run: () => openOutput() })),
+    });
+  }
 
   /** Ctrl+R: everything you've typed in this folder, newest first; enter puts it back in the prompt. */
   function openHistory() {
@@ -1084,6 +1124,7 @@ export function App(opts: TuiOptions) {
     if (key.ctrl && input === 'x') return void setLeader(true);
     if (key.ctrl && input === 'p') return openPalette();
     if (key.ctrl && input === 'r') return openHistory();
+    if (key.ctrl && input === 'o') return openOutput();
     if (key.escape) {
       if (abort.current) return void abort.current.abort();
       // esc twice on an empty prompt: rewind (Claude Code).
@@ -1095,6 +1136,15 @@ export function App(opts: TuiOptions) {
       if (key.upArrow) return setSuggest((s) => (s + suggestions.length - 1) % suggestions.length);
       if (key.downArrow) return setSuggest((s) => (s + 1) % suggestions.length);
       if (key.tab || (key.return && mention !== null)) return suggestions[suggest]?.apply();
+    }
+    if (key.tab && key.shift) {
+      if (saved.agent === 'plan') return setAgent('build');
+      if (acceptEdits) {
+        setAcceptEdits(false);
+        return setAgent('plan');
+      }
+      setAcceptEdits(true);
+      return say('Accept edits: file changes in this project run without asking; commands still ask');
     }
     if (key.tab) return setAgent(saved.agent === 'build' ? 'plan' : 'build');
     if (input === '?' && !value) return openHelp();
@@ -1229,11 +1279,13 @@ export function App(opts: TuiOptions) {
     : leader
       ? style.yellow('ctrl+x … m model · c connect · l sessions · n new · u undo · a auto-accept · h help')
       : saved.agent === 'plan'
-        ? style.yellow('⏸ plan mode on (tab to switch)')
+        ? style.yellow('⏸ plan mode on (shift+tab to cycle)')
         : autoApprove && opts.dangerous
           ? style.red(style.bold('⚠ permissions skipped: zer0 acts without asking (ctrl+x a to stop)'))
           : autoApprove
           ? style.green('⏵⏵ auto-accept on (ctrl+x a)')
+          : acceptEdits
+          ? style.violet('⏵⏵ accept edits on (shift+tab to cycle)')
           : busy
             ? style.gray('esc to interrupt')
             : style.gray(opts.fullscreen ? 'pgup/pgdn scroll · ? for shortcuts' : '? for shortcuts');
@@ -1255,8 +1307,8 @@ export function App(opts: TuiOptions) {
         {busy && !approval && !dialog && (
           <Box marginTop={1}>
             <Text>
-              {style.accent(SPINNER[tick % SPINNER.length]!)} {style.lavender(busy.label === 'Thinking' ? 'Thinking…' : busy.label)}
-              {style.gray(`  (${Math.floor((Date.now() - busy.since) / 1000)}s · esc to interrupt)`)}
+              {style.accent(SPINNER[tick % SPINNER.length]!)} {style.lavender(busy.label === 'Thinking' ? `${verb.current}…` : busy.label)}
+              {style.gray(`  (${Math.floor((Date.now() - busy.since) / 1000)}s${turnChars.current ? ` · ↓ ${tokensText(Math.round(turnChars.current / 4))} tokens` : ''} · esc to interrupt)`)}
             </Text>
           </Box>
         )}
@@ -1334,20 +1386,22 @@ function ApprovalView({ approval, width }: { approval: { tool: string; descripti
   const preview: string[] =
     approval.tool === 'edit_file'
       ? diffLines([...String(a['old_string'] ?? '').split('\n').map((l) => `-${l}`), ...String(a['new_string'] ?? '').split('\n').map((l) => `+${l}`)], inner, 10)
+      : approval.tool === 'multi_edit' && Array.isArray(a['edits'])
+        ? diffLines((a['edits'] as { old_string?: unknown; new_string?: unknown }[]).flatMap((e) => [...String(e.old_string ?? '').split('\n').map((l) => `-${l}`), ...String(e.new_string ?? '').split('\n').map((l) => `+${l}`)]), inner, 12)
       : approval.tool === 'write_file'
         ? diffLines(String(a['content'] ?? '').split('\n').map((l) => `+${l}`), inner, 8)
         : approval.tool === 'run_command'
           ? [style.code(pad(`  ${style.yellow('$')} ${String(a['command'] ?? '')}`, inner))]
           : [];
   const [title, question] =
-    approval.tool === 'edit_file' ? ['Edit file', `Do you want to make this edit to ${style.bold(path)}?`]
+    approval.tool === 'edit_file' || approval.tool === 'multi_edit' ? ['Edit file', `Do you want to make ${approval.tool === 'multi_edit' ? 'these edits' : 'this edit'} to ${style.bold(path)}?`]
     : approval.tool === 'write_file' ? ['Write file', `Do you want to write ${style.bold(path)}?`]
     : approval.tool === 'run_command' ? ['Run command', 'Do you want to run this command?']
     : ['Allow access', `Allow zer0 to ${approval.description}?`];
   const verb = stepTitle(approval.tool, '').replace(/\(.*$/, '').replace(/\x1b\[[0-9;]*m/g, '') || approval.tool; // eslint-disable-line no-control-regex
   const options = [
     'Yes',
-    `Yes, and don't ask again for ${({ edit_file: 'edits', write_file: 'new files', run_command: 'commands' } as Record<string, string>)[approval.tool] ?? verb.toLowerCase()} this session`,
+    `Yes, and don't ask again for ${({ edit_file: 'edits', multi_edit: 'edits', write_file: 'new files', run_command: 'commands' } as Record<string, string>)[approval.tool] ?? verb.toLowerCase()} this session`,
     `Yes, and always allow ${style.lavender(approval.rule)} in this project`,
     'No, and tell zer0 what to do instead',
   ];

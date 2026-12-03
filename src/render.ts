@@ -157,7 +157,7 @@ export function markdownLines(text: string, width: number): string[] {
 }
 
 /** "edit_file" + "edit src/a.ts" → "Update" + "src/a.ts", the way Claude Code names steps. */
-const VERBS: Record<string, string> = { read_file: 'Read', write_file: 'Write', edit_file: 'Update', list_files: 'List', search: 'Search', run_command: 'Bash', web_fetch: 'Fetch', web_search: 'Web Search', todo_write: 'Todos', task: 'Task', verify: 'Check', kill_shell: 'KillShell' };
+const VERBS: Record<string, string> = { read_file: 'Read', write_file: 'Write', edit_file: 'Update', multi_edit: 'Update', list_files: 'List', search: 'Search', run_command: 'Bash', web_fetch: 'Fetch', web_search: 'Web Search', todo_write: 'Todos', task: 'Task', verify: 'Check', kill_shell: 'KillShell' };
 export function stepTitle(name: string | undefined, description: string): string {
   const target = description.replace(/^(read|write|edit|list|search|run:|fetch|task:|check the changed files)\s*/i, '').replace(/ \(\d+ lines\)$/, '');
   return name && VERBS[name] ? `${style.bold(style.bright(VERBS[name]))}${target ? `${style.ash('(')}${style.text(target)}${style.ash(')')}` : ''}` : description;
@@ -165,11 +165,16 @@ export function stepTitle(name: string | undefined, description: string): string
 
 /** Changed lines on green / red bands, like a code review. */
 export function diffLines(diff: string[], width: number, max = 14): string[] {
-  const rows = diff.slice(0, max).map((d) => {
-    const body = d.slice(1).slice(0, Math.max(10, width - 3)); // cut before styling, never inside a colour code
-    if (d[0] === '+') return style.added(pad(`${style.green('+')} ${body}`, width));
-    if (d[0] === '-') return style.removed(pad(`${style.red('-')} ${body}`, width));
-    return style.gray(`  ${body}`);
+  const nums = diff.map((d) => /^[+\- ](\d+)\t/.exec(d)?.[1]);
+  const w = Math.max(0, ...nums.map((n) => n?.length ?? 0));
+  const rows = diff.slice(0, max).map((d, i) => {
+    const n = nums[i];
+    const text = n ? d.slice(2 + n.length) : d.slice(1);
+    const gutter = w ? `${style.ash((n ?? '').padStart(w))} ` : '';
+    const body = text.slice(0, Math.max(10, width - 3 - (w ? w + 1 : 0))); // cut before styling, never inside a colour code
+    if (d[0] === '+') return style.added(pad(`${gutter}${style.green('+')} ${body}`, width));
+    if (d[0] === '-') return style.removed(pad(`${gutter}${style.red('-')} ${body}`, width));
+    return `${gutter}${style.gray(`  ${body}`)}`;
   });
   return diff.length > max ? [...rows, style.gray(`  … ${diff.length - max} more lines`)] : rows;
 }
@@ -177,6 +182,9 @@ export function diffLines(diff: string[], width: number, max = 14): string[] {
 const secs = (ms: number) => (ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)}s`);
 
 /** One transcript entry as screen lines. */
+/** Lines of a command's output shown under its step before "… +N lines". */
+const PREVIEW_LINES = 4;
+
 export function entryLines(e: Entry, width: number): string[] {
   switch (e.kind) {
     case 'user':
@@ -189,6 +197,16 @@ export function entryLines(e: Entry, width: number): string[] {
     case 'tool': {
       const took = e.ms !== undefined && e.ms >= 300 ? style.ash(` · ${secs(e.ms)}`) : '';
       const head = `${e.ok ? style.green('●') : style.red('✗')} ${stepTitle(e.name, e.description)}${took}`;
+      const out = e.output?.split(/\r?\n/).filter((l) => l.trim()) ?? [];
+      if (out.length) {
+        // A command: its first lines (red when it failed), then how many more, like Claude Code.
+        const shown = out.slice(0, PREVIEW_LINES);
+        const ink = e.ok ? style.dusk : style.red;
+        const lines = shown.flatMap((l, i) => wrap(`  ${style.ash(i === 0 ? '⎿' : ' ')}  ${ink(l.slice(0, 400))}`, width));
+        const more = out.length > shown.length ? [`     ${style.ash(`… +${out.length - shown.length} lines (ctrl+o to expand)`)}`] : [];
+        const status = e.ok ? [] : [`     ${style.red(e.summary || 'Failed')}`];
+        return ['', ...wrap(head, width), ...lines, ...more, ...status];
+      }
       const sub = `  ${style.ash('⎿')}  ${e.ok ? style.dusk(e.summary || 'Done') : style.red(e.summary || 'Failed')}`;
       return ['', ...wrap(head, width), ...wrap(sub, width), ...(e.diff?.length ? diffLines(e.diff, width - 5).map((l) => `     ${l}`) : [])];
     }

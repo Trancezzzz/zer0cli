@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import type { ToolSpec } from './api';
-import { applyEdit } from './edit-match';
+import { applyEdit, changeWords, lineDiff } from './edit-match';
 import { webFetchTool, webSearchTool } from './web';
 
 /** none: runs freely (reads inside the project); change: edits files, runs commands or goes online, so it asks. */
@@ -23,6 +23,8 @@ export interface ToolResult {
   diff?: string[];
   /** A file this call changed and its content before (null = it didn't exist), for undo. */
   changed?: { path: string; before: string | null };
+  /** A command's output, for the preview under its step (first lines, ctrl+o for all). */
+  output?: string;
   /** The agent's current task list (todo_write), shown as a checklist. */
   todos?: Todo[];
 }
@@ -342,8 +344,8 @@ export function createTools(root: string): Tool[] {
       const lines = content.split(/\r?\n/);
       return {
         content: `${before !== null ? 'Overwrote' : 'Created'} ${rel(p)}.`,
-        summary: `${before !== null ? 'Overwrote' : 'Created'} with ${lines.length} lines`,
-        diff: lines.slice(0, 12).map((l) => `+${l}`).concat(lines.length > 12 ? [` … ${lines.length - 12} more lines`] : []),
+        summary: before !== null ? `Updated ${rel(p)} with ${changeWords(lineDiff(before, content).added, lineDiff(before, content).removed)}` : `Wrote ${lines.length} ${lines.length === 1 ? 'line' : 'lines'} to ${rel(p)}`,
+        diff: before !== null ? lineDiff(before, content).rows : lines.map((l, i) => `+${i + 1}\t${l}`),
         changed: { path: p, before },
       };
     },
@@ -378,14 +380,56 @@ export function createTools(root: string): Tool[] {
           : { content: `old_string was not found in ${rel(p)}. Read the file again and copy the lines exactly (without the line numbers).`, isError: true };
       }
       await writeFile(p, r.text);
-      const added = newS.split('\n').length * r.count;
-      const removed = oldS.split('\n').length * r.count;
+      const d = lineDiff(text, r.text);
       return {
         content: `Edited ${rel(p)} (${r.count > 1 ? `${r.count} places` : '1 place'}).`,
-        summary: `${added} ${added === 1 ? 'line' : 'lines'} added, ${removed} removed`,
-        diff: [...oldS.split(/\r?\n/).map((l) => `-${l}`), ...newS.split(/\r?\n/).map((l) => `+${l}`)],
+        summary: `Updated ${rel(p)} with ${changeWords(d.added, d.removed)}`,
+        diff: d.rows,
         changed: { path: p, before: text },
       };
+    },
+  };
+
+  // Several changes to one file in one step (Claude Code's MultiEdit): all apply, or none do.
+  const multiEditTool: Tool = {
+    spec: {
+      type: 'function',
+      function: {
+        name: 'multi_edit',
+        description:
+          'Make several edits to one file in one step: each replaces old_string with new_string, in order, on the result of the edits before it. All apply or none do. Use it instead of several edit_file calls on the same file.',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string' },
+            edits: {
+              type: 'array',
+              items: { type: 'object', properties: { old_string: { type: 'string' }, new_string: { type: 'string' }, replace_all: { type: 'boolean' } }, required: ['old_string', 'new_string'] },
+            },
+          },
+          required: ['path', 'edits'],
+        },
+      },
+    },
+    risk: () => 'change',
+    describe: (a) => `edit ${String(a['path'])} (${Array.isArray(a['edits']) ? a['edits'].length : 0} changes)`,
+    async run(a) {
+      const p = abs(a['path']);
+      const edits = Array.isArray(a['edits']) ? (a['edits'] as { old_string?: unknown; new_string?: unknown; replace_all?: unknown }[]) : [];
+      if (!edits.length) return { content: 'Give at least one edit.', isError: true };
+      const text = await readFile(p, 'utf8');
+      let next = text;
+      for (const [i, e] of edits.entries()) {
+        const oldS = String(e.old_string ?? '');
+        if (!oldS) return { content: `Edit ${i + 1}: old_string is empty. Nothing was changed.`, isError: true };
+        const r = applyEdit(next, oldS, String(e.new_string ?? ''), !!e.replace_all);
+        if ('error' in r)
+          return { content: `Edit ${i + 1}: old_string ${r.error === 'ambiguous' ? `appears ${r.count} times (add surrounding lines, or set replace_all)` : 'was not found (read the file again and copy it exactly)'}. Nothing was changed.`, isError: true };
+        next = r.text;
+      }
+      await writeFile(p, next);
+      const d = lineDiff(text, next);
+      return { content: `Edited ${rel(p)} (${edits.length} changes).`, summary: `Updated ${rel(p)} with ${changeWords(d.added, d.removed)}`, diff: d.rows, changed: { path: p, before: text } };
     },
   };
 
@@ -506,6 +550,7 @@ export function createTools(root: string): Tool[] {
       const last = lines.at(-1)?.slice(0, 120);
       return {
         content: clip(`${note}exit code ${r.code ?? 'killed'}\n${r.output.trimEnd() || '(no output)'}`),
+        output: r.output.trimEnd().slice(-20_000),
         isError: r.code !== 0,
         summary: r.code === 0 ? (last ?? 'Done') : `exit ${r.code ?? 'killed'}${r.timedOut ? ' (timed out)' : ''}${errorLine(lines) ? ` · ${errorLine(lines)}` : ''}`,
       };
@@ -559,5 +604,5 @@ export function createTools(root: string): Tool[] {
     },
   };
 
-  return [readFileTool, listFilesTool, searchTool, editFileTool, writeFileTool, runTool, stopTool, todoTool, webSearchTool(), webFetchTool()];
+  return [readFileTool, listFilesTool, searchTool, editFileTool, writeFileTool, runTool, stopTool, multiEditTool, todoTool, webSearchTool(), webFetchTool()];
 }

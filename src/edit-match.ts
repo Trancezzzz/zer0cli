@@ -47,3 +47,35 @@ function byLines(text: string, oldS: string, newS: string, all: boolean): EditRe
   for (const s of [...starts].reverse()) lines.splice(s, want.length, ...replacement);
   return { text: lines.join(eol), count: starts.length };
 }
+
+/**
+ * shortcut: one hunk from the first to the last changed line, so far-apart changes in one multi_edit
+ * also count the unchanged lines between them; a real line diff (LCS) if that ever matters.
+ * The lines an edit really changed (unchanged lines at the start and end don't count), as diff rows
+ * "-12\told" / "+12\tnew" with line numbers, plus one line of context on each side, like Claude Code.
+ */
+export function lineDiff(before: string, after: string): { rows: string[]; added: number; removed: number } {
+  const a = before.split(/\r?\n/);
+  const b = after.split(/\r?\n/);
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  let endA = a.length;
+  let endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+    endA--;
+    endB--;
+  }
+  const removed = a.slice(start, endA);
+  const added = b.slice(start, endB);
+  const rows = [
+    ...(start > 0 ? [` ${start}\t${a[start - 1]}`] : []),
+    ...removed.map((l, i) => `-${start + i + 1}\t${l}`),
+    ...added.map((l, i) => `+${start + i + 1}\t${l}`),
+    ...(endA < a.length ? [` ${endB + 1}\t${a[endA]}`] : []),
+  ];
+  return { rows, added: added.length, removed: removed.length };
+}
+
+/** "2 additions and 1 removal", the way Claude Code describes an edit. */
+export const changeWords = (added: number, removed: number) =>
+  [added ? `${added} addition${added === 1 ? '' : 's'}` : '', removed ? `${removed} removal${removed === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ') || 'no changes';
