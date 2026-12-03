@@ -10,6 +10,7 @@ import { backspace, cleanPaste, del, deleteWordLeft, end, home, insert, killToEn
 import { listSessions, newSession, saveSession, titleFrom, type Agent, type Entry, type SavedSession } from './sessions';
 import { projectFiles, READ_ONLY, runShell, type Tool } from './tools';
 import { loadRules } from './permissions';
+import { loadCommands, runCustom } from './commands';
 import { withAttachments } from './attach';
 import { connectMcp, type McpStatus } from './mcp';
 
@@ -571,7 +572,16 @@ export function App(opts: TuiOptions) {
     { name: '/help', hint: 'keys and commands', run: openHelp },
     { name: '/exit', hint: 'quit', run: () => exit() },
   ];
-  const openPalette = () => openDialog({ title: 'Commands', items: COMMANDS.map((c) => ({ label: c.name.slice(1), hint: c.hint, run: c.run })) });
+  // Your own commands (.zer0/commands/*.md …), read once per folder; built-in names win.
+  const custom = useMemo(() => loadCommands(cwd).filter((c) => !COMMANDS.some((b) => b.name === c.name)), [cwd]); // eslint-disable-line react-hooks/exhaustive-deps -- COMMANDS names are fixed
+  const openPalette = () =>
+    openDialog({
+      title: 'Commands',
+      items: [
+        ...COMMANDS.map((c) => ({ label: c.name.slice(1), hint: c.hint, run: c.run, group: custom.length ? 'Built in' : undefined })),
+        ...custom.map((c) => ({ label: c.name.slice(1), hint: c.hint, group: 'Yours', run: () => void ask(runCustom(custom, c.name)!) })),
+      ],
+    });
 
   function submit(raw: string) {
     const text = raw.trim();
@@ -580,11 +590,13 @@ export function App(opts: TuiOptions) {
     setBack(-1);
     setInput('');
     if (text.startsWith('!')) return shell(text.slice(1).trim());
+    if (text.startsWith('/model ')) return chooseModel(text.slice(7).trim());
+    const prompt = text.startsWith('/') ? runCustom(custom, text) : null;
+    if (prompt !== null) return void ask(prompt);
     if (text.startsWith('/') && !text.includes(' ')) {
       const c = COMMANDS.find((x) => x.name === text);
       return c ? c.run() : say(`Unknown command ${text}`);
     }
-    if (text.startsWith('/model ')) return chooseModel(text.slice(7).trim());
     void ask(text);
   }
 
@@ -607,10 +619,10 @@ export function App(opts: TuiOptions) {
         }));
     }
     if (value.startsWith('/') && !value.includes(' '))
-      return COMMANDS.filter((c) => c.name.startsWith(value)).map((c) => ({ label: c.name, hint: c.hint, apply: () => setInput(`${c.name}`) }));
+      return [...COMMANDS, ...custom].filter((c) => c.name.startsWith(value.toLowerCase())).map((c) => ({ label: c.name, hint: c.hint, apply: () => setInput(`${c.name}`) }));
     return [];
     // eslint-disable-next-line react-hooks/exhaustive-deps -- COMMANDS closes over state but only names/hints are read here
-  }, [mention, value, cursor, files]);
+  }, [mention, value, cursor, files, custom]);
 
   // --- keys ------------------------------------------------------------------------------------
   useInput((input, key) => {

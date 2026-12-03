@@ -71,6 +71,13 @@ project, shared with your team) or `settings.json` in the settings folder below 
 A rule is a tool name, optionally with a pattern for its main argument (path, command or URL; `*`
 matches anything). Deny always wins.
 
+## Your own commands
+
+Save a prompt as `.zer0/commands/<name>.md` in the project (shared with your team) or in `commands/`
+in the settings folder below (just you), and run it as `/<name>`. Text after the command replaces
+`$ARGUMENTS` in the file, or is added at the end. A front matter `description:` line becomes the
+hint in the command list. Files in `.claude/commands` are picked up too.
+
 ## MCP servers and sub-agents
 
 MCP servers add tools. List them in `.mcp.json` in the project, under `mcpServers` in
